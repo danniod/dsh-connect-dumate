@@ -1,0 +1,66 @@
+/**
+ * 参考了谁：dingminhua/dsh-connect-workbuddy（MIT, Copyright (c) 2026 LaoDing）；dingminhua/dsh-connect-trae（MIT, Copyright (c) 2026 LaoDing）——插件外观与结构的基准
+ * 参考了什么：client 入口的 locale.register / locale.bind / slots.inject / settings.section 四段装配，以及 configForms 的 settingsScope 注入
+ * 改动了什么：只保留模型管理卡片所需的最小装配；文案改为本项目完整字段卡片的中英双语键；
+ *             卡片失败被局部捕获且不影响 host provider；未声明服务用 ctx.get(name) 安全读取；未对真实宿主/SDK 运行时验证。
+ */
+import { LOCALE_NAMESPACE, PLUGIN_ID } from "./contract";
+import type { CardCopy } from "./contract";
+import { DumateModelCard } from "./model-card";
+import { zh, en } from "./locale";
+
+interface MinimalContext {
+  effect(execute: () => unknown, label?: string): unknown;
+  get(name: string): unknown;
+  locale: {
+    register(namespace: string, copy: Record<string, CardCopy>): unknown;
+    bind(namespace: string): (key: keyof CardCopy) => string;
+  };
+  slots: {
+    inject(slot: string, factory: () => unknown): unknown;
+    register(descriptor: Record<string, unknown>, component?: unknown): unknown;
+  };
+}
+
+export const name = PLUGIN_ID;
+export const inject = [
+  "@deepseek-ai/dsh-client-ui-settings",
+  "@deepseek-ai/dsh-client-ui-slots",
+  "@deepseek-ai/dsh-client-ui-settings-plugins",
+  "@deepseek-ai/dsh-client-locale",
+];
+export { zh, en };
+export const translator = { zh, en };
+
+export function apply(ctx: MinimalContext): void {
+  try {
+    ctx.effect(() => ctx.locale.register(LOCALE_NAMESPACE, { zh, en }), "dsh-connect-dumate: card copy");
+    const t = ctx.locale.bind(LOCALE_NAMESPACE);
+    const forms = ctx.get("configForms") as {
+      describe(): { getSnapshot(): { view?: { namespaces?: readonly string[] } } };
+      get(namespace: string): unknown;
+    } | undefined;
+    let settingsScope: unknown;
+    if (forms?.describe) {
+      const namespaces = forms.describe().getSnapshot().view?.namespaces;
+      if (namespaces === undefined || namespaces.includes(PLUGIN_ID)) {
+        settingsScope = forms.get(PLUGIN_ID);
+      }
+    }
+    const injectProps = () => (settingsScope === undefined ? { t } : { t, settingsScope });
+    const registerCard = (slotName: string, key: string): void => {
+      ctx.slots.inject(slotName, () => ctx.slots.register(
+        { name: slotName, key, priority: 30, inject: injectProps },
+        DumateModelCard,
+      ));
+    };
+    registerCard("plugins.bundle.config", PLUGIN_ID);
+    registerCard("plugins.row.config", `${PLUGIN_ID}#${PLUGIN_ID}`);
+    ctx.slots.inject("settings.section", () => ctx.slots.register(
+      { name: "settings.section", id: PLUGIN_ID, order: 40, label: () => t("navLabel"), inject: injectProps },
+      DumateModelCard,
+    ));
+  } catch (error) {
+    console.error("dsh-connect-dumate: client presentation failed", error);
+  }
+}

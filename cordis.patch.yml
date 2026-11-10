@@ -1,0 +1,6 @@
+# 参考了谁：dsh-connect-trae（MIT, LaoDing）；dsh-connect-workbuddy（MIT, LaoDing）——插件外观与结构的基准
+# 参考了什么：cordis.patch.yml 的最小 insert 装配形态
+# 改动了什么：只声明本项目的 id / name，不注入任何第三方插件条目
+- insert:
+    - id: dsh-connect-dumate
+      name: dsh-connect-dumate

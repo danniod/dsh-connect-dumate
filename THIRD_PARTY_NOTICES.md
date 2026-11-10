@@ -10,10 +10,12 @@
 | 连接内核的参照 | `dsh-dumate-connect`（MIT, Corrine Hu）及其上游 `dumate2api`（MIT） | 面向本机 DuMate 桌面端的连接思路、本地代理端点与凭据/网关形态的取证方法 |
 | 插件外观与结构的基准 | `dsh-connect-trae`（MIT, LaoDing）及其参照 `dsh-subagent-default-model`（MIT） | DSH 插件的目录结构、provider 注册方式、模型管理卡片与文档组织方式 |
 
+实现阶段另按用户指定增补了 **3 项实现参照**（`corrinehu/dsh-workbuddy-connect`、`dingminhua/dsh-connect-workbuddy`、`dsh-connect-doubao`），详见第二节；它们都是 MIT，不改变下文的 Apache-2.0 结论。
+
 上游还有一条 **Apache-2.0** 的间接参考：`dsh-codex-connect` → `dsh-dumate-connect` → 本项目。
 它虽非直接依赖，仍是本清单中唯一非 MIT 项，其义务按第三节单独履行。
 
-## 二、参考项目清单（5 项）
+## 二、参考项目清单（8 项：5 项概念溯源链 + 3 项实现参照）
 
 ### 直接相关的连接内核
 
@@ -34,6 +36,17 @@
 | 项目 | 仓库 | 参考内容 | 许可证 |
 | --- | --- | --- | --- |
 | `dsh-codex-connect` | https://github.com/franksong2702/dsh-codex-connect | 经 `dsh-dumate-connect` 转引的 DSH 插件结构与 provider 注册思路；本项目未直接复制其源代码 | Apache License 2.0 |
+
+### 实现参照（本轮落地时增补，均为 MIT）
+
+| 项目 | 仓库 | 参考内容 | 许可证 |
+| --- | --- | --- | --- |
+| `corrinehu/dsh-workbuddy-connect` | 仓库未公开／链接未核实（实测 GitHub 返回 404；上游 `dsh-connect-workbuddy` 的 `THIRD_PARTY_NOTICES.md` §1 给出同名路径，本项目不据此断言其可访问） | 用户指定的「连接内核的参照」：本机回环代理与上游模型目录字段的取证口径 | MIT，Copyright (c) 2026 Corrine Hu |
+| `dingminhua/dsh-connect-workbuddy` | https://github.com/dingminhua/dsh-connect-workbuddy （实测 200） | 用户指定的「插件外观」基准：client 四段装配、模型卡片交互、settingsScope 用法、五节式声明文档版式 | MIT，Copyright (c) 2026 LaoDing |
+| `dsh-connect-doubao` | https://github.com/Wahwayhale/dsh-connect-doubao （实测 200） | `src/index.ts` / `src/settings-store.ts` 引用的路由护栏（回环 Host/Origin、写专用头、闭合字段白名单）与插件自有设置文件原子写回读的旁证 | MIT，Copyright (c) 2026 Wahwayhale |
+
+第三项实现参照并非用户具名，但两处源文件头已如实引用其写法，故在此登记以免归属表失真。
+`dsh-connect-workbuddy` 的上游声明亦把 `dsh-connect-trae` 列为外观基准、并说明其外观派生自 `dsh-subagent-default-model`，与用户要求的「trae 表现形式」一致。
 
 上述 MIT 项目的版权与许可声明以各仓库 `LICENSE` 为准；本文件保留其名称、作者与许可证标识，供随包核对。
 本项目**不打包**以上任何项目的源码或二进制，仅以独立实现参考其公开的设计与接口形态。
@@ -62,16 +75,19 @@
 
 - 参考项目的设计事实只用于说明「为什么这样实现」，不构成运行时依赖、API 兼容承诺或背书。
 - 源文件头按 `docs/DESIGN.md` §5.3 的三字段规范标注「参考了谁 / 参考了什么 / 改动了什么」；
-  原创文件也要显式写明「无第三方参考实现」。
+  原创文件也要显式写明「无第三方参考实现」。本轮的 `src/`、`tests/`、两个构建配置、
+  `cordis.patch.yml` 与 4 个只读探针均已带三字段头。
 - 任何新增参考项目、改动许可证、或把上游源码引入本仓库，都必须先更新本文件，再修改代码。
 
 ## 五、随包分发
 
 - `LICENSE`：本项目 MIT 全文与 `Copyright (c) 2026 dannio`。
-- `THIRD_PARTY_NOTICES.md`（本文件）：5 个参考项目、许可证、Apache-2.0 §4 说明与改动声明。
-- `README.md` / `README.en.md`：按「连接内核的参照」「插件外观与结构的基准」两类如实标注，英文版同等完整。
-- `RELEASING.md`：「核对溯源与致谢」是发布前的强制步骤，确保上面三项在每次发版时同步核对。
-- `docs/DESIGN.md`：源文件头标注规范与逐文件归属表；为仓库内设计文档，实现落地后由发布清单确认是否随包。
+- `THIRD_PARTY_NOTICES.md`（本文件）：8 个参考项目（5 项概念溯源链 + 3 项实现参照）、许可证、Apache-2.0 §4 说明与改动声明。
+- `README.md` / `README.en.md`：按「连接内核的参照」「插件外观与结构的基准」两类如实标注，并同样列出 3 项实现参照；英文版同等完整。
+- `RELEASING.md`：发布前强制步骤「核对溯源与致谢」，确保上面三项在每次发版时同步核对。
+- `docs/DESIGN.md`：源文件头标注规范与逐文件归属表。
+- `cordis.patch.yml` 与构建产物 `lib/`：随插件包分发；`lib/` 由 `npm run build` 生成且被 `.gitignore` 忽略。
 
-后续 `package.json` 的 `files` 白名单必须包含 `LICENSE`、`THIRD_PARTY_NOTICES.md`、
-`README.md`、`README.en.md`；漏列即视为发布阻断项。
+当前 `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、
+`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md`；
+`npm pack --dry-run --json` 实测 11 个条目随包。漏列四份合规文档即视为发布阻断项。
