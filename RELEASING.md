@@ -1,6 +1,6 @@
 # 发布流程（RELEASING）
 
-> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、6 个测试文件与 `lib/` 产物；
+> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、8 个测试文件与 `lib/` 产物；
 > 但**本轮未发版**，打标签、推送与宿主装机冒烟均为待执行（规划中／未实现）。
 > 下列步骤在每次发版时由维护者逐项执行，任一阻断项未过即不得发版。
 
@@ -35,7 +35,7 @@
    - `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md`。
    - 用 `npm pack --dry-run --json` 实测四份合规文档、`docs/DESIGN.md`、`cordis.patch.yml` 与 `lib/` 确实进入 tarball，且不含凭据、探针输出或源码；漏列即阻断。
 6. **交叉核对**
-   - 搜索是否存在未登记的参考项目名、过期链接、旧版权行、残留 `uin` / 昵称、以及「5 项」「尚无 package.json」「无任何第三方依赖」等过期口径。
+    - 搜索是否存在未登记的参考项目名、过期链接、旧版权行、残留 `uin` / 昵称、以及「5 项」「尚无 package.json」「无任何第三方依赖」「6 个测试文件 / 34 个用例」「7 列完整字段卡片」等过期口径。
    - 确认源文件头引用的每个项目都在 `THIRD_PARTY_NOTICES.md` §2 与双语致谢中登记。
 
 核对证据写入发布记录（PR 描述或 tag 说明）：本清单 1–6 的逐项结论 + 执行的命令输出摘要。
@@ -49,7 +49,7 @@
 ## 3. 构建与测试（本地已通过；发版时重跑）
 
 - 本仓库**无 lockfile**，使用 `npm install`（不要 `--frozen-lockfile`）→ `npm run typecheck` → `npm test` → `npm run build`。
-- 实测基线：`tsc -p tsconfig.json` 通过；`vitest run` 6 个测试文件 / 34 个用例全通过；`tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`。
+- 实测基线：`tsc -p tsconfig.json` 通过；`vitest run` 8 个测试文件 / 48 个用例全通过（含上下文预算规则、404/503 退避状态机、独立行 id 与预算持久化、客户端独立行 id）；`tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`。
 - 4 个只读探针的静态契约由 `tests/probes.test.ts` 复核：只发 GET、不打印 token、不刷新凭据、不写盘、输出脱敏。
 - 确认构建产物 `lib/` 被 `.gitignore` 忽略但被 `files` 白名单收录。
 

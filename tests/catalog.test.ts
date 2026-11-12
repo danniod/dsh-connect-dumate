@@ -1,7 +1,7 @@
 /**
  * 参考了谁：无第三方参考实现
  * 参考了什么：无
- * 改动了什么：本项目的模型目录解析单测：验证 credits 倍率、reasoning 档位、多模态标记与上限不丢弃，显示名后缀不参与连接键；不引用上游源码。
+ * 改动了什么：本项目的模型目录解析单测：验证完整字段不丢弃、显示名后缀不参与连接键，以及发现目录按本地 DSH 上下文预算换算 contextWindow；不引用上游源码。
  */
 import { describe, it, expect } from "vitest";
 import {
@@ -74,5 +74,23 @@ describe("upstream catalog parsing", () => {
     expect(toDiscoveredModels([model])[0]).toEqual({
       id: "m", name: "m", inputModalities: ["text"],
     });
+  });
+
+  it("reports the local DSH budget, never the raw native window above 200K", () => {
+    const models = parseUpstreamConfig({ data: { models: [
+      { id: "small", name: "Small", contextWindow: 128000 },
+      { id: "edge", name: "Edge", contextWindow: 200000 },
+      { id: "large", name: "Large", contextWindow: 1000000 },
+      { id: "unknown", name: "Unknown" },
+    ] } });
+    const defaults = toDiscoveredModels(models);
+    expect(defaults.map((m) => [m.id, m.contextWindow ?? null])).toEqual([
+      ["small", 128000], ["edge", 200000], ["large", 200000], ["unknown", null],
+    ]);
+    const native = toDiscoveredModels(models, undefined, { large: 1000000 });
+    expect(native[2].contextWindow).toBe(1000000);
+    expect(toDiscoveredModels(models, undefined, { large: 500000 })[2].contextWindow).toBe(200000);
+    expect(toDiscoveredModels(models, undefined, { small: 1000000 })[0].contextWindow).toBe(128000);
+    expect(toDiscoveredModels([models[3]], undefined, { unknown: 1000000 })[0]).not.toHaveProperty("contextWindow");
   });
 });

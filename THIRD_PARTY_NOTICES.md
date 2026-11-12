@@ -8,7 +8,7 @@
 | 类别 | 参考来源 | 本项目借鉴的内容 |
 | --- | --- | --- |
 | 连接内核的参照 | `dsh-dumate-connect`（MIT, Corrine Hu）及其上游 `dumate2api`（MIT） | 面向本机 DuMate 桌面端的连接思路、本地代理端点与凭据/网关形态的取证方法 |
-| 插件外观与结构的基准 | `dsh-connect-trae`（MIT, LaoDing）及其参照 `dsh-subagent-default-model`（MIT） | DSH 插件的目录结构、provider 注册方式、模型管理卡片与文档组织方式 |
+| 插件外观与结构的基准 | `dsh-connect-trae`（MIT, LaoDing）及其参照 `dsh-subagent-default-model`（MIT） | DSH 插件的目录结构、provider 注册方式、模型管理卡片、独立 Cordis 行 id 与文档组织方式 |
 
 实现阶段另按用户指定增补了 **3 项实现参照**（`corrinehu/dsh-workbuddy-connect`、`dingminhua/dsh-connect-workbuddy`、`dsh-connect-doubao`），详见第二节；它们都是 MIT，不改变下文的 Apache-2.0 结论。
 
@@ -42,7 +42,7 @@
 | 项目 | 仓库 | 参考内容 | 许可证 |
 | --- | --- | --- | --- |
 | `corrinehu/dsh-workbuddy-connect` | 仓库未公开／链接未核实（实测 GitHub 返回 404；上游 `dsh-connect-workbuddy` 的 `THIRD_PARTY_NOTICES.md` §1 给出同名路径，本项目不据此断言其可访问） | 用户指定的「连接内核的参照」：本机回环代理与上游模型目录字段的取证口径 | MIT，Copyright (c) 2026 Corrine Hu |
-| `dingminhua/dsh-connect-workbuddy` | https://github.com/dingminhua/dsh-connect-workbuddy （实测 200） | 用户指定的「插件外观」基准：client 四段装配、模型卡片交互、settingsScope 用法、五节式声明文档版式 | MIT，Copyright (c) 2026 LaoDing |
+| `dingminhua/dsh-connect-workbuddy` | https://github.com/dingminhua/dsh-connect-workbuddy （实测 200） | 用户指定的「插件外观」基准：client 四段装配、模型卡片交互、settingsScope 用法、五节式声明文档版式；本轮另参照其逐模型 `contextBudgets` 与 `effectiveContextBudget` 的 `Math.min` 夹取、把 404/503 解释为「宿主路由尚未挂载」的退避重试，以及 `fieldset` radio 布局 | MIT，Copyright (c) 2026 LaoDing |
 | `dsh-connect-doubao` | https://github.com/Wahwayhale/dsh-connect-doubao （实测 200） | `src/index.ts` / `src/settings-store.ts` 引用的路由护栏（回环 Host/Origin、写专用头、闭合字段白名单）与插件自有设置文件原子写回读的旁证 | MIT，Copyright (c) 2026 Wahwayhale |
 
 第三项实现参照并非用户具名，但两处源文件头已如实引用其写法，故在此登记以免归属表失真。
@@ -75,8 +75,9 @@
 
 - 参考项目的设计事实只用于说明「为什么这样实现」，不构成运行时依赖、API 兼容承诺或背书。
 - 源文件头按 `docs/DESIGN.md` §5.3 的三字段规范标注「参考了谁 / 参考了什么 / 改动了什么」；
-  原创文件也要显式写明「无第三方参考实现」。本轮的 `src/`、`tests/`、两个构建配置、
-  `cordis.patch.yml` 与 4 个只读探针均已带三字段头。
+   原创文件也要显式写明「无第三方参考实现」。本轮的 12 个 `src/` 文件、8 个 `tests/` 文件、两个构建配置、
+   `cordis.patch.yml` 与 4 个只读探针均已带三字段头；新增的 `src/context-budget.ts`、
+   `tests/context-budget.test.ts`、`tests/client.test.ts` 亦已在 `docs/DESIGN.md` §5.3 登记。
 - 任何新增参考项目、改动许可证、或把上游源码引入本仓库，都必须先更新本文件，再修改代码。
 
 ## 五、随包分发
@@ -86,8 +87,8 @@
 - `README.md` / `README.en.md`：按「连接内核的参照」「插件外观与结构的基准」两类如实标注，并同样列出 3 项实现参照；英文版同等完整。
 - `RELEASING.md`：发布前强制步骤「核对溯源与致谢」，确保上面三项在每次发版时同步核对。
 - `docs/DESIGN.md`：源文件头标注规范与逐文件归属表。
-- `cordis.patch.yml` 与构建产物 `lib/`：随插件包分发；`lib/` 由 `npm run build` 生成且被 `.gitignore` 忽略。
+- `cordis.patch.yml` 与构建产物 `lib/`：随插件包分发；`lib/` 由 `npm run build` 生成且被 `.gitignore` 忽略。patch 只声明独立的 `dsh-connect-dumate` 行 id / name，不注入第三方条目。
 
 当前 `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、
 `THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md`；
-`npm pack --dry-run --json` 实测 11 个条目随包。漏列四份合规文档即视为发布阻断项。
+`npm pack --dry-run --json` 实测 11 个条目随包（`size` / `unpackedSize` 随文档体积变化，以当次输出为准）。漏列四份合规文档即视为发布阻断项。

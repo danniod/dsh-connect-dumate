@@ -2,9 +2,11 @@
  * 参考了谁：dsh-dumate-connect（MIT, Corrine Hu）；dumate2api（MIT）；corrinehu/dsh-workbuddy-connect（MIT, Copyright (c) 2026 Corrine Hu）——连接内核的参照
  * 参考了什么：上游 /v3/config 模型目录字段（credits 倍率、reasoning 档位、多模态标记、上下文/输出上限），以及「除 id/name/tokens 外全部丢弃」的行为
  * 改动了什么：完整保留逐模型字段而非丢弃；以 provider + model id 作为唯一连接键、显示名后缀不参与映射；
+ *             发现目录的 contextWindow 改为「本地 DSH 上下文预算」结果（≤200K 固定最大值，>200K 默认 200K 或切到模型最大值）；
  *             刷新只产出草稿目录；未核实的多模态交给 native-modality 精确核验，不猜测；输出统一为只读聚合结构。
  */
 import { DUMATE_PROVIDER, type DumateModel } from "./contract";
+import { effectiveContextWindow } from "./context-budget";
 
 const HOLDER_KEYS = ["models", "modelList", "list", "items", "data"];
 
@@ -114,18 +116,22 @@ export interface DiscoveredModel {
 /** 供 ctx.llm.registerModelDiscovery 使用；未知上限一律不猜，直接省略。 */
 export function toDiscoveredModels(
   models: readonly DumateModel[],
-  enabledIds?: readonly string[]
+  enabledIds?: readonly string[],
+  contextBudgets?: Readonly<Record<string, number>>
 ): readonly DiscoveredModel[] {
   const enabled = enabledIds === undefined ? undefined : new Set(enabledIds);
   return models
     .filter((m) => enabled === undefined || enabled.has(m.id))
-    .map((m) => ({
-      id: m.id,
-      name: displayNameOf(m),
-      ...(m.contextWindow !== null ? { contextWindow: m.contextWindow } : {}),
-      ...(m.maxOutputTokens !== null ? { maxTokens: m.maxOutputTokens } : {}),
-      inputModalities: ["text"]
-    }));
+    .map((m) => {
+      const window = effectiveContextWindow(m.contextWindow, contextBudgets?.[m.id]);
+      return {
+        id: m.id,
+        name: displayNameOf(m),
+        ...(window !== null ? { contextWindow: window } : {}),
+        ...(m.maxOutputTokens !== null ? { maxTokens: m.maxOutputTokens } : {}),
+        inputModalities: ["text"]
+      };
+    });
 }
 
 export function summariseCatalog(models: readonly DumateModel[]): { totalModels: number; cliModels: number } {

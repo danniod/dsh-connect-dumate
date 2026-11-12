@@ -1,10 +1,11 @@
 /**
  * 参考了谁：dingminhua/dsh-connect-workbuddy（MIT, Copyright (c) 2026 LaoDing）；dingminhua/dsh-connect-trae（MIT, Copyright (c) 2026 LaoDing）——插件外观与结构的基准
  * 参考了什么：client 入口的 locale.register / locale.bind / slots.inject / settings.section 四段装配，以及 configForms 的 settingsScope 注入
- * 改动了什么：只保留模型管理卡片所需的最小装配；文案改为本项目完整字段卡片的中英双语键；
+ * 改动了什么：只保留模型管理卡片所需的最小装配；文案改为精简模型行与本地 DSH 上下文预算的中英双语键；
+ *             keyed 插槽的行 id 一律取独立的 CORDIS_ROW_ID（row key 按宿主约定写成 id#id），不复用其它插件条目；
  *             卡片失败被局部捕获且不影响 host provider；未声明服务用 ctx.get(name) 安全读取；未对真实宿主/SDK 运行时验证。
  */
-import { LOCALE_NAMESPACE, PLUGIN_ID } from "./contract";
+import { LOCALE_NAMESPACE, CORDIS_ROW_ID } from "./contract";
 import type { CardCopy } from "./contract";
 import { DumateModelCard } from "./model-card";
 import { zh, en } from "./locale";
@@ -22,7 +23,7 @@ interface MinimalContext {
   };
 }
 
-export const name = PLUGIN_ID;
+export const name = CORDIS_ROW_ID;
 export const inject = [
   "@deepseek-ai/dsh-client-ui-settings",
   "@deepseek-ai/dsh-client-ui-slots",
@@ -43,8 +44,8 @@ export function apply(ctx: MinimalContext): void {
     let settingsScope: unknown;
     if (forms?.describe) {
       const namespaces = forms.describe().getSnapshot().view?.namespaces;
-      if (namespaces === undefined || namespaces.includes(PLUGIN_ID)) {
-        settingsScope = forms.get(PLUGIN_ID);
+      if (namespaces === undefined || namespaces.includes(CORDIS_ROW_ID)) {
+        settingsScope = forms.get(CORDIS_ROW_ID);
       }
     }
     const injectProps = () => (settingsScope === undefined ? { t } : { t, settingsScope });
@@ -54,10 +55,10 @@ export function apply(ctx: MinimalContext): void {
         DumateModelCard,
       ));
     };
-    registerCard("plugins.bundle.config", PLUGIN_ID);
-    registerCard("plugins.row.config", `${PLUGIN_ID}#${PLUGIN_ID}`);
+    registerCard("plugins.bundle.config", CORDIS_ROW_ID);
+    registerCard("plugins.row.config", CORDIS_ROW_ID + "#" + CORDIS_ROW_ID);
     ctx.slots.inject("settings.section", () => ctx.slots.register(
-      { name: "settings.section", id: PLUGIN_ID, order: 40, label: () => t("navLabel"), inject: injectProps },
+      { name: "settings.section", id: CORDIS_ROW_ID, order: 40, label: () => t("navLabel"), inject: injectProps },
       DumateModelCard,
     ));
   } catch (error) {

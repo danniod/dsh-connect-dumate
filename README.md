@@ -4,10 +4,10 @@
 
 ## 项目定位与现状
 
-本项目是一个 DSH 连接插件：复用本机 DuMate 桌面端已经登录的凭据与本地回环代理，把 DuMate 的模型接入 DSH 的模型选择器，并让模型管理卡片如实展示上游返回的积分倍率、推理档位、多模态标记与上下文/输出上限。
+本项目是一个 DSH 连接插件：复用本机 DuMate 桌面端已经登录的凭据与本地回环代理，把 DuMate 的模型按本地 DSH 上下文预算接入 DSH 的模型选择器；模型管理卡片精简展示模型名称 / id、积分倍率、最大上下文与按模型选择的本地预算。
 
-- **已实现**：`src/` 下 11 个源文件、6 个测试文件（34 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针。
-- **未对真实宿主 / SDK 运行时验证**：本机没有 DSH 宿主运行时验证环境；`ctx.llm`、`webServer`、`settingsScope`、客户端插槽与事件名按已安装声明和本机同系列 SDK 类型建模。装机冒烟**规划中／未实现**。
+- **已实现**：`src/` 下 12 个源文件、8 个测试文件（48 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针。
+- **未对真实宿主 / SDK 运行时验证**：本机没有 DSH 宿主运行时验证环境；`ctx.llm`、`webServer`、`settingsScope`、客户端插槽与事件名按已安装声明和本机同系列 SDK 类型建模。Desktop 启动时 `webServer` 尚未挂载导致的卡片 404/503 已按「宿主路由尚未就绪」做指数退避自动重试（单测覆盖），但真实宿主装配与装机冒烟**规划中／未实现**。
 - **规划中／未实现**：自动发现回环端口、自动派生 `X-Dumate-Inapp-Key`、多模态能力核实、工具调用、图片输入、自动续跑、账号池、DSML、CLI。这些能力不宣称可用。
 
 | 文件 | 作用 |
@@ -19,17 +19,17 @@
 | `docs/DESIGN.md` | 设计事实、脱敏实测数据、§5.3 源文件头标注规范与逐文件归属表 |
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | 依赖、类型检查、构建与测试配置 |
 | `cordis.patch.yml` | 宿主 bundle 的最小 insert 装配 |
-| `src/` | 插件实现：宿主入口、provider、目录解析、凭据脱敏、状态机、设置存储、client 装配、模型卡片、文案 |
-| `tests/` | 34 个用例：目录字段、状态机、凭据只读、provider 协议、宿主路由与护栏、探针静态契约 |
+| `src/` | 插件实现：宿主入口、provider、目录解析、凭据脱敏、状态机、上下文预算、设置存储、client 装配、模型卡片、文案 |
+| `tests/` | 48 个用例：目录字段、上下文预算规则、404/503 退避状态机、凭据只读、provider 协议、宿主路由与护栏、独立行 id 与预算持久化、客户端独立行 id、探针静态契约 |
 | `scripts/probe-*.mjs` | 4 个只读探针（不打印 token、不刷新凭据、不写入） |
 | `.gitignore` | 忽略 `node_modules`、`lib/`、凭据与日志 |
 
 ## 实现概览
 
 - **连接内核**：`src/provider.ts` 以 `@deepseek-ai/dsh-llm` 的 `LlmAdapter` 子类把纯文本/系统消息 POST 到 `<DUMATE_BASE_URL>/chat/completions` 并解析 SSE；`src/index.ts` 用 `ctx.llm.registerAdapter / registerConfigurableProviders / registerModelDiscovery` 注册 provider，所有 provider 请求合并 `attributionHeaders()`。早期 `createProvider(...) + openAICompletionsApi()` 方案已放弃。
-- **模型管理卡片（数据基础已实测）**：上游一次返回 **28 个模型（其中 16 个 `cli` 模型）**，并带 **credits 倍率、reasoning 档位与多模态标记**；参照实现除 `id/name/tokens` 外全部丢弃。`src/catalog.ts` 完整保留字段，`src/model-card.tsx` 以 7 列表格逐项勾选启用；**刷新是草稿操作、需显式保存**；模型身份一律以 `provider + model id` 为连接键，显示名（含 ` · x<倍率>` 后缀）不参与映射；未核实的多模态显示「待核实」而不猜。
+- **模型管理卡片（数据基础已实测）**：上游一次返回 **28 个模型（其中 16 个 `cli` 模型）**，并带 **credits 倍率、reasoning 档位、多模态标记与上下文/输出上限**；参照实现除 `id/name/tokens` 外全部丢弃。`src/catalog.ts` 完整保留字段，但 `src/model-card.tsx` 只显示 4 列（启用 / 模型 / 最大上下文 / 本地 DSH 预算），行内合并名称、id、倍率与 CLI 标记，去掉 reasoning、多模态与输出上限三列；**刷新是草稿操作、需显式保存**；模型身份一律以 `provider + model id` 为连接键，显示名（含 ` · x<倍率>` 后缀）不参与映射。`src/context-budget.ts` 的规则是：最大上下文 ≤ 200K 时固定使用最大值；> 200K 时默认 200K、可切到模型最大值；上限未知则不显示预算控件且发现目录省略 `contextWindow`。预算按模型持久化并作用于 `registerModelDiscovery` 的 `contextWindow`，不新增 500K 档；radio 用 `fieldset` + `flex-wrap` 排列，窄屏可换行。
 - **凭据与隐私**：不自建登录、不刷新凭据、不写回凭据文件、不打印 token 或请求头值；`uin` / 昵称统一占位为 `<uin>` / `<nickname>`。目录 GET 带只读路径闸门、归属头、超时、`redirect: "error"` 与 `cache: "no-store"`；失败只回类别化错误。
-- **显式保存**：以插件自有的 `SAVE_ROUTE` 为权威写入（`~/.dsh/dsh-connect-dumate.settings.json`，临时文件 + rename 原子替换 + 读回确认），闭合 `enabledModelIds` 字段白名单，要求回环 Host/Origin 与 `x-dsh-dumate-write` 写专用头。不依赖未核实的 `settingsScope.set` 语义。
+- **显式保存**：以插件自有的 `SAVE_ROUTE` 为权威写入（`~/.dsh/dsh-connect-dumate.settings.json`，临时文件 + rename 原子替换 + 读回确认），闭合 `enabledModelIds` 与 `contextBudgets` 两字段白名单，要求回环 Host/Origin 与 `x-dsh-dumate-write` 写专用头。不依赖未核实的 `settingsScope.set` 语义。宿主入口的 `settingsNs` 固定为独立的 `CORDIS_ROW_ID = dsh-connect-dumate`，不再派生自 Loader 条目 id。
 - **溯源随包**：`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md` 均在 `package.json` 的 `files` 白名单中；`npm pack --dry-run --json` 实测 11 个条目随包。
 
 ## 安装与构建
@@ -48,6 +48,7 @@
 | `DUMATE_CONFIG_PATH` | 上游模型目录路径，默认 `/v3/config` | 已实现 |
 | `DUMATE_CONFIG_TIMEOUT_MS` | 目录 GET 超时，默认 `8000` | 已实现 |
 | `enabledModelIds` | 模型启用清单，由卡片显式保存到 `~/.dsh/dsh-connect-dumate.settings.json`；空/缺省表示提供全目录 | 已实现 |
+| `contextBudgets` | 逐模型本地 DSH 上下文预算；只保存「模型最大值」档，缺省或 200K 档不存条目 | 已实现 |
 | `DUMATE_PROBE_BASE_URL` | 4 个只读探针的基址；未设置则空跑退出 | 已实现（探针） |
 | 自动发现端口 / 自动派生 Inapp Key | 由桌面端运行时状态推导 | 规划中／未实现 |
 
@@ -55,7 +56,7 @@
 
 ## 使用
 
-启用插件并在进程环境提供 `DUMATE_BASE_URL` 与 `DUMATE_INAPP_KEY` → 在 DSH 模型选择器中看到 DuMate 模型（显示名带积分倍率）→ 在模型管理卡片刷新目录并勾选 → 点击保存，按 `provider + model id` 路由。
+启用插件并在进程环境提供 `DUMATE_BASE_URL` 与 `DUMATE_INAPP_KEY` → 在 DSH 模型选择器中看到 DuMate 模型（显示名带积分倍率）→ 在模型管理卡片刷新目录、勾选模型并按最大上下文选择 200K / 模型最大值 → 点击保存，按 `provider + model id` 路由。若启动时宿主路由尚未挂载（404/503），卡片会自动退避重试而不永久显示读取失败。
 该流程的**宿主端集成未验证**；上述步骤只描述实现意图与本地可验证部分。
 
 ## 只读探针（已实现）
@@ -78,7 +79,7 @@
 
 ## 工作原理
 
-`src/index.ts`（宿主注册与三条回环路由）→ `src/provider.ts`（`LlmAdapter` 子类与 SSE）→ `src/catalog.ts`（完整字段目录）→ `src/settings-store.ts`（原子写 + 回读）；浏览器侧 `src/client.ts`（locale / slots 装配）→ `src/model-card.tsx`（7 列完整字段卡片）→ `src/card-state.ts`（草稿/显式保存状态机）。`src/credentials.ts` 与 `src/native-modality.ts` 分别负责脱敏与「待核实」口径。所有源文件按 `docs/DESIGN.md` §5.3 带三字段头。
+`src/index.ts`（宿主注册与三条回环路由，settingsNs 固定为独立行 id）→ `src/provider.ts`（`LlmAdapter` 子类与 SSE）→ `src/catalog.ts`（完整字段目录 + 本地预算换算）→ `src/context-budget.ts`（200K 规则）→ `src/settings-store.ts`（两字段原子写 + 回读）；浏览器侧 `src/client.ts`（locale / slots 装配与独立 keyed 插槽）→ `src/model-card.tsx`（4 列精简行、radio 预算、404/503 退避重试）→ `src/card-state.ts`（草稿/预算/显式保存状态机）。`src/credentials.ts` 与 `src/native-modality.ts` 分别负责脱敏与「待核实」口径。所有源文件按 `docs/DESIGN.md` §5.3 带三字段头。
 
 ## 目录结构
 
@@ -99,8 +100,8 @@
 │   ├── index.ts            provider.ts        catalog.ts
 │   ├── credentials.ts      native-modality.ts card-state.ts
 │   ├── settings-store.ts   contract.ts        locale.ts
-│   ├── client.ts           model-card.tsx
-├── tests/                  6 个 *.test.ts
+│   ├── context-budget.ts   client.ts          model-card.tsx
+├── tests/                  8 个 *.test.ts
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
 ├── lib/                    构建产物（被 .gitignore 忽略）
@@ -122,9 +123,9 @@
 
 - **`dsh-connect-trae`**（MIT，Copyright (c) 2026 LaoDing）—— https://github.com/dingminhua/dsh-connect-trae ：插件目录骨架、宿主注册流程、模型管理卡片、双语 README 与发布文档的组织方式。
 - **`dsh-subagent-default-model`**（MIT，Copyright (c) 2026 LaoDing）—— https://github.com/dingminhua/dsh-subagent-default-model ：子代理默认模型设置与模型元数据呈现的参照。
-- **`dingminhua/dsh-connect-workbuddy`**（MIT，Copyright (c) 2026 LaoDing）—— https://github.com/dingminhua/dsh-connect-workbuddy ：用户指定的插件外观基准；其 `THIRD_PARTY_NOTICES.md` 亦把 `dsh-connect-trae` 列为外观基准，故「trae 表现形式」通过该链对齐。
+- **`dingminhua/dsh-connect-workbuddy`**（MIT，Copyright (c) 2026 LaoDing）—— https://github.com/dingminhua/dsh-connect-workbuddy ：用户指定的插件外观基准；逐模型 `contextBudgets`、`effectiveContextBudget` 的 `Math.min` 夹取、404/503 退避重试与 `fieldset` radio 布局亦参照其已安装版本；其 `THIRD_PARTY_NOTICES.md` 把 `dsh-connect-trae` 列为外观基准，故「trae 表现形式」通过该链对齐。
 - **`dsh-connect-doubao`**（MIT，Copyright (c) 2026 Wahwayhale）—— https://github.com/Wahwayhale/dsh-connect-doubao ：`src/index.ts` / `src/settings-store.ts` 引用的回环路由护栏与插件自有设置文件写法的旁证；因源文件头已引用，一并如实登记。
-- 四者共同决定了插件「长什么样、怎么摆」：client 装配、卡片字段、配置分层、文档骨架。
+- 四者共同决定了插件「长什么样、怎么摆」：client 装配、卡片字段与本地预算控件、配置分层、文档骨架。
 
 ### 说明
 

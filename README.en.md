@@ -4,10 +4,10 @@
 
 ## Positioning and current state
 
-This is a DSH connector plugin: it reuses the credentials of an already signed-in local DuMate desktop app and its loopback proxy, exposes DuMate models in the DSH model picker, and shows the credit multipliers, reasoning tiers, multimodal flags and context/output limits that the upstream catalogue actually returns.
+This is a DSH connector plugin: it reuses the credentials of an already signed-in local DuMate desktop app and its loopback proxy and exposes its models to the DSH model picker under a local DSH context budget. The model-management card shows a compact row: name / id, credit multiplier, maximum context and the per-model local budget.
 
-- **IMPLEMENTED**: 11 files under `src/`, 6 test files (34 cases), a `tsdown` build producing `lib/`, a verified `npm pack --dry-run` manifest, and 4 read-only probes.
-- **NOT VERIFIED against a real host / SDK runtime**: this machine has no DSH host runtime to test against; `ctx.llm`, `webServer`, `settingsScope`, client slots and event names are modelled from installed declarations and the same-series local SDK types. Host installation smoke testing is **PLANNED / NOT IMPLEMENTED**.
+- **IMPLEMENTED**: 12 files under `src/`, 8 test files (48 cases), a `tsdown` build producing `lib/`, a verified `npm pack --dry-run` manifest, and 4 read-only probes.
+- **NOT VERIFIED against a real host / SDK runtime**: this machine has no DSH host runtime to test against; `ctx.llm`, `webServer`, `settingsScope`, client slots and event names are modelled from installed declarations and the same-series local SDK types. The card now treats 404/503 while `webServer` is still mounting on Desktop as 'host route not ready' and retries with exponential backoff (unit-tested), but real host wiring and installation smoke testing remain **PLANNED / NOT IMPLEMENTED**.
 - **PLANNED / NOT IMPLEMENTED**: automatic loopback-port discovery, automatic `X-Dumate-Inapp-Key` derivation, multimodal capability verification, tool calls, image input, auto-continue, account pools, DSML and CLI support. None of these is claimed as available.
 
 | File | Purpose |
@@ -19,17 +19,17 @@ This is a DSH connector plugin: it reuses the credentials of an already signed-i
 | `docs/DESIGN.md` | Design facts, desensitised measurements, §5.3 source-header standard and per-file ownership |
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | Dependency, typecheck, build and test configuration |
 | `cordis.patch.yml` | Minimal host-bundle `insert` |
-| `src/` | Host entry, provider, catalogue parsing, credential redaction, state machine, settings store, client wiring, model card, copy |
-| `tests/` | 34 cases: catalogue fields, state machine, read-only credentials, provider protocol, host routes and guards, static probe contracts |
+| `src/` | Host entry, provider, catalogue parsing, credential redaction, state machine, context budget, settings store, client wiring, model card, copy |
+| `tests/` | 48 cases: catalogue fields, context-budget rules, 404/503 retry state machine, read-only credentials, provider protocol, host routes and guards, independent row id and budget persistence, independent client row id, static probe contracts |
 | `scripts/probe-*.mjs` | 4 read-only probes (no token output, no credential refresh, no writes) |
 | `.gitignore` | Ignores `node_modules`, `lib/`, credentials and logs |
 
 ## Implementation overview
 
 - **Connection core**: `src/provider.ts` subclasses `LlmAdapter` from `@deepseek-ai/dsh-llm`, POSTs plain-text/system messages to `<DUMATE_BASE_URL>/chat/completions` and parses SSE. `src/index.ts` registers via `ctx.llm.registerAdapter / registerConfigurableProviders / registerModelDiscovery`; every provider request merges `attributionHeaders()`. The earlier `createProvider(...) + openAICompletionsApi()` plan was abandoned.
-- **Model-management card (data basis measured)**: one upstream call returns **28 models (16 `cli` models)** with **credit multipliers, reasoning tiers and multimodal flags**; the reference implementation discards everything except `id/name/tokens`. `src/catalog.ts` keeps the full field set and `src/model-card.tsx` enables models individually from a 7-column table. **Refresh is a draft operation and requires an explicit save**; identity is always `provider + model id`, and the display name (including the ` · x<multiplier>` suffix) never participates in mapping. Unverified multimodal capability shows "Pending verification" rather than being guessed.
+- **Model-management card (data basis measured)**: one upstream call returns **28 models (16 `cli` models)** with **credit multipliers, reasoning tiers, multimodal flags and context/output limits**; the reference implementation discards everything except `id/name/tokens`. `src/catalog.ts` keeps the full field set, while `src/model-card.tsx` shows only 4 columns (Enable / Model / Maximum context / Local DSH budget): name, id, multiplier and CLI marker share one cell, and the reasoning, multimodal and output-limit columns are gone. **Refresh is a draft operation and requires an explicit save**; identity is always `provider + model id`, and the display name (including the ` · x<multiplier>` suffix) never participates in mapping. `src/context-budget.ts` fixes the rule: a native maximum of 200K or less always uses that maximum; above 200K the default is 200K and the only alternative is the model maximum; an unknown maximum hides the budget control and omits `contextWindow` from discovery. Budgets persist per model and feed the `contextWindow` reported by `registerModelDiscovery`; no 500K tier was added. The radios are laid out in a `fieldset` with `flex-wrap` so narrow rows wrap cleanly.
 - **Credentials and privacy**: no login flow, no credential refresh, no writes to credential files, no token or header values printed; `uin` and nicknames are replaced with `<uin>` / `<nickname>`. Catalogue GETs use a read-only path gate, attribution headers, a timeout, `redirect: "error"` and `cache: "no-store"`; failures return a categorised message only.
-- **Explicit save**: the plugin-owned `SAVE_ROUTE` is authoritative, writing `~/.dsh/dsh-connect-dumate.settings.json` with a temp file + atomic rename + read-back confirmation, a closed `enabledModelIds` field allowlist, and a loopback Host/Origin check plus the `x-dsh-dumate-write` header. It does not depend on unverified `settingsScope.set` semantics.
+- **Explicit save**: the plugin-owned `SAVE_ROUTE` is authoritative, writing `~/.dsh/dsh-connect-dumate.settings.json` with a temp file + atomic rename + read-back confirmation, a closed allowlist of `enabledModelIds` and `contextBudgets`, and a loopback Host/Origin check plus the `x-dsh-dumate-write` header. It does not depend on unverified `settingsScope.set` semantics. The host entry pins `settingsNs` to the independent `CORDIS_ROW_ID = dsh-connect-dumate` instead of deriving it from the Loader entry id.
 - **Provenance ships with the package**: `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `README.en.md`, `RELEASING.md` and `docs/DESIGN.md` are in the `package.json` `files` allowlist; `npm pack --dry-run --json` measured 11 shipped entries.
 
 ## Installation and build
@@ -48,6 +48,7 @@ This is a DSH connector plugin: it reuses the credentials of an already signed-i
 | `DUMATE_CONFIG_PATH` | Upstream catalogue path, default `/v3/config` | IMPLEMENTED |
 | `DUMATE_CONFIG_TIMEOUT_MS` | Catalogue GET timeout, default `8000` | IMPLEMENTED |
 | `enabledModelIds` | Enabled model list, explicitly saved by the card to `~/.dsh/dsh-connect-dumate.settings.json`; empty/absent serves the whole catalogue | IMPLEMENTED |
+| `contextBudgets` | Per-model local DSH context budget; only the model-maximum tier is stored, the default/200K tier has no entry | IMPLEMENTED |
 | `DUMATE_PROBE_BASE_URL` | Base URL for the 4 read-only probes; when unset they exit without a request | IMPLEMENTED (probes) |
 | Automatic port discovery / Inapp Key derivation | Derived from the running desktop app | PLANNED / NOT IMPLEMENTED |
 
@@ -55,7 +56,7 @@ This is a DSH connector plugin: it reuses the credentials of an already signed-i
 
 ## Usage
 
-Enable the plugin and supply `DUMATE_BASE_URL` and `DUMATE_INAPP_KEY` in the process environment → see DuMate models in the DSH picker (display names include credit multipliers) → refresh the catalogue in the model-management card and tick models → click save, then route by `provider + model id`.
+Enable the plugin and supply `DUMATE_BASE_URL` and `DUMATE_INAPP_KEY` in the process environment → see DuMate models in the DSH picker (display names include credit multipliers) → refresh the catalogue, tick models and pick 200K or the model maximum in the card → click save, then route by `provider + model id`. If the host routes have not mounted yet at startup (404/503), the card retries with backoff instead of showing a permanent load failure.
 The **host-side integration is unverified**; these steps describe intent and the locally verifiable parts only.
 
 ## Read-only probes (IMPLEMENTED)
@@ -78,7 +79,7 @@ Shared contract: **GET only**, **no token or credential output**, **no credentia
 
 ## How it works
 
-`src/index.ts` (host registration + three loopback routes) → `src/provider.ts` (`LlmAdapter` subclass + SSE) → `src/catalog.ts` (full-field catalogue) → `src/settings-store.ts` (atomic write + read-back). In the browser: `src/client.ts` (locale / slots wiring) → `src/model-card.tsx` (7-column full-field card) → `src/card-state.ts` (draft / explicit-save state machine). `src/credentials.ts` and `src/native-modality.ts` handle redaction and the "Pending verification" rule. Every source file carries the three-field header defined in `docs/DESIGN.md` §5.3.
+`src/index.ts` (host registration + three loopback routes, `settingsNs` pinned to the independent row id) → `src/provider.ts` (`LlmAdapter` subclass + SSE) → `src/catalog.ts` (full-field catalogue + local budget mapping) → `src/context-budget.ts` (200K rule) → `src/settings-store.ts` (two-field atomic write + read-back). In the browser: `src/client.ts` (locale / slots wiring with independent keyed slots) → `src/model-card.tsx` (4-column compact rows, budget radios, 404/503 backoff retry) → `src/card-state.ts` (draft / budget / explicit-save state machine). `src/credentials.ts` and `src/native-modality.ts` handle redaction and the "Pending verification" rule. Every source file carries the three-field header defined in `docs/DESIGN.md` §5.3.
 
 ## Repository layout
 
@@ -99,8 +100,8 @@ Shared contract: **GET only**, **no token or credential output**, **no credentia
 │   ├── index.ts            provider.ts        catalog.ts
 │   ├── credentials.ts      native-modality.ts card-state.ts
 │   ├── settings-store.ts   contract.ts        locale.ts
-│   ├── client.ts           model-card.tsx
-├── tests/                  6 *.test.ts files
+│   ├── context-budget.ts   client.ts          model-card.tsx
+├── tests/                  8 *.test.ts files
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
 ├── lib/                    build output (gitignored)
@@ -122,9 +123,9 @@ This project stands on the open-source work below, grouped by the nature of what
 
 - **`dsh-connect-trae`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-connect-trae : plugin directory skeleton, host registration flow, model-management card, bilingual READMEs and release-document organisation.
 - **`dsh-subagent-default-model`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-subagent-default-model : reference for subagent default-model settings and model metadata presentation.
-- **`dingminhua/dsh-connect-workbuddy`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-connect-workbuddy : the user-designated appearance baseline; its own `THIRD_PARTY_NOTICES.md` also lists `dsh-connect-trae` as the appearance baseline, so the "trae presentation" aligns through that chain.
+- **`dingminhua/dsh-connect-workbuddy`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-connect-workbuddy : the user-designated appearance baseline; per-model `contextBudgets`, the `Math.min` clamp in `effectiveContextBudget`, 404/503 backoff retry and the `fieldset` radio layout also follow its installed version. Its own `THIRD_PARTY_NOTICES.md` lists `dsh-connect-trae` as the appearance baseline, so the "trae presentation" aligns through that chain.
 - **`dsh-connect-doubao`** (MIT, Copyright (c) 2026 Wahwayhale) — https://github.com/Wahwayhale/dsh-connect-doubao : corroborating source for the loopback route guards and plugin-owned settings-file pattern cited by `src/index.ts` / `src/settings-store.ts`; registered here because the source headers cite it.
-- Together they define how the plugin looks and is laid out: client wiring, card fields, configuration layering, documentation skeleton.
+- Together they define how the plugin looks and is laid out: client wiring, card fields and local budget controls, configuration layering, documentation skeleton.
 
 ### Note
 

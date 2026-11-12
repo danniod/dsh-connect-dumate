@@ -1,20 +1,23 @@
 /**
  * 参考了谁：无第三方参考实现
  * 参考了什么：无
- * 改动了什么：本项目自行定义宿主路由与浏览器卡片之间的共享契约（provider id、路由路径、配置字段名、模型字段结构、文案键），
- *             使两侧不各自硬编码，避免刷新/保存/身份键在跨模块时漂移；为「改善体验」的完整字段目录提供统一载体。
+ * 改动了什么：本项目自行定义宿主路由与浏览器卡片之间的共享契约（provider id、独立的 Cordis 行 id、路由路径、配置字段名、模型字段结构、文案键），
+ *             使两侧不各自硬编码，避免刷新/保存/身份键与预算字段在跨模块时漂移；为「改善体验」的本地 DSH 上下文预算提供统一载体。
  */
 
-export const PLUGIN_ID = "dsh-connect-dumate";
+/** 独立的 Cordis 行 id：不复用、不派生自任何其它插件或 Loader 条目 id。 */
+export const CORDIS_ROW_ID = "dsh-connect-dumate";
+export const PLUGIN_ID = CORDIS_ROW_ID;
 export const PLUGIN_NAME = "DSH Connect DuMate";
 export const DUMATE_PROVIDER = "dumate";
-export const SETTINGS_NAMESPACE = PLUGIN_ID;
+export const SETTINGS_NAMESPACE = CORDIS_ROW_ID;
 
 export const CATALOG_ROUTE = "/api/dsh-connect-dumate/catalog";
 export const STATUS_ROUTE = "/api/dsh-connect-dumate/status";
 export const SAVE_ROUTE = "/api/dsh-connect-dumate/save";
 
 export const ENABLED_MODEL_IDS_FIELD = "enabledModelIds";
+export const CONTEXT_BUDGETS_FIELD = "contextBudgets";
 export const LOCALE_NAMESPACE = "settings.dumate";
 
 export type ModalityStatus = "verified" | "pending";
@@ -53,14 +56,12 @@ export interface CardCopy {
   clean: string;
   empty: string;
   columnEnable: string;
-  columnId: string;
-  columnName: string;
-  columnCredits: string;
-  columnReasoning: string;
-  columnMultimodal: string;
-  columnLimits: string;
-  pending: string;
-  verified: string;
+  columnModel: string;
+  columnMaxContext: string;
+  columnContextBudget: string;
+  contextUnknown: string;
+  fixed: string;
   cli: string;
   error: string;
+  retrying: string;
 }

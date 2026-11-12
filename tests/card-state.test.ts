@@ -1,14 +1,16 @@
 /**
  * 参考了谁：无第三方参考实现
  * 参考了什么：无
- * 改动了什么：本项目的纯状态机与设置存储单测：验证刷新只改草稿、显式保存、原子写回读与多模态「待核实」；不引用上游源码。
+ * 改动了什么：本项目的纯状态机与设置存储单测：验证刷新只改草稿、显式保存、原子写回读、逐模型上下文预算草稿、
+ *             404/503 路由未挂载分类与指数退避、以及多模态「待核实」；不引用上游源码。
  */
 import { describe, it, expect } from "vitest";
 import {
-  initialCardState, refreshCard, toggleCard, saveCard, discardCard,
+  STATUS_RETRY_BASE_MS, STATUS_RETRY_MAX_MS, classifyRouteReadiness, nextRetryDelay,
+  initialCardState, refreshCard, toggleCard, setBudget, saveCard, discardCard, sameBudgets,
 } from "../src/card-state";
 import { modalityOf, VERIFIED_MODALITIES } from "../src/native-modality";
-import { normaliseSettings, readStoredSettings, writeEnabledModelIds } from "../src/settings-store";
+import { normaliseSettings, readStoredSettings, writeEnabledModelIds, writeStoredSettings } from "../src/settings-store";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -28,7 +30,7 @@ describe("explicit-save card state machine", () => {
     const toggled = toggleCard(state, "new");
     expect(toggled.saved).toEqual(["a"]);
     expect(toggled.draft).toEqual(["a", "new"]);
-    expect(saveCard(toggled)).toEqual({ saved: ["a", "new"], draft: ["a", "new"], dirty: false });
+    expect(saveCard(toggled)).toEqual({ saved: ["a", "new"], draft: ["a", "new"], budgets: {}, savedBudgets: {}, dirty: false });
   });
 
   it("deduplicates ids deterministically", () => {
@@ -74,5 +76,52 @@ describe("plugin-owned settings store", () => {
     expect(writeEnabledModelIds(["a", "b"], path)).toEqual({ enabledModelIds: ["a", "b"] });
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ enabledModelIds: ["a", "b"] });
     expect(readFileSync(path, "utf8")).not.toContain("token");
+  });
+});
+
+describe("host-route readiness and retry", () => {
+  it("treats 404/503 from either route as not mounted yet", () => {
+    const ok = { status: 200, ok: true };
+    expect(classifyRouteReadiness({ status: 404, ok: false }, ok)).toBe("unmounted");
+    expect(classifyRouteReadiness(ok, { status: 503, ok: false })).toBe("unmounted");
+    expect(classifyRouteReadiness({ status: 500, ok: false }, ok)).toBe("error");
+    expect(classifyRouteReadiness(ok, ok)).toBe("ok");
+  });
+
+  it("doubles the backoff and caps it at the maximum", () => {
+    expect(nextRetryDelay(STATUS_RETRY_BASE_MS)).toBe(6000);
+    expect(nextRetryDelay(STATUS_RETRY_MAX_MS)).toBe(STATUS_RETRY_MAX_MS);
+    expect(STATUS_RETRY_BASE_MS).toBeLessThan(STATUS_RETRY_MAX_MS);
+  });
+});
+
+describe("per-model context budget draft", () => {
+  it("selecting the default tier prunes the entry, and explicit save commits the choice", () => {
+    const base = initialCardState(["a"]);
+    const chosen = setBudget(base, "a", 1000000);
+    expect(chosen.budgets).toEqual({ a: 1000000 });
+    expect(chosen.dirty).toBe(true);
+    expect(setBudget(chosen, "a", 200000).dirty).toBe(false);
+    const saved = saveCard(chosen);
+    expect(saved.savedBudgets).toEqual({ a: 1000000 });
+    expect(saved.dirty).toBe(false);
+    expect(discardCard(setBudget(saved, "a", 200000)).budgets).toEqual({ a: 1000000 });
+    expect(sameBudgets({ a: 1000000 }, { a: 1000000 })).toBe(true);
+    expect(sameBudgets({ a: 1000000 }, {})).toBe(false);
+  });
+
+  it("refresh preserves an unsaved budget draft", () => {
+    const state = setBudget(initialCardState(["a"]), "a", 1000000);
+    expect(refreshCard(state, ["a", "b"]).budgets).toEqual({ a: 1000000 });
+  });
+
+  it("persists both fields and drops illegal budget entries from a corrupt file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dumate-budgets-"));
+    const path = join(dir, "nested", "settings.json");
+    const value = { enabledModelIds: ["a"], contextBudgets: { a: 1000000 } };
+    expect(writeStoredSettings(value, path)).toEqual(value);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(value);
+    writeFileSync(path, JSON.stringify({ enabledModelIds: ["a"], contextBudgets: { a: 0, b: 1000000 }, token: "secret" }));
+    expect(readStoredSettings(path)).toEqual({ enabledModelIds: ["a"], contextBudgets: { b: 1000000 } });
   });
 });
