@@ -1,9 +1,9 @@
 # 设计说明（DESIGN）
 
 > 本文记录 「谁的工作被参考、各自的许可证义务、这些事实如何随包分发」 的设计依据，以及本机实测数据。
-> **当前状态：插件实现已落地**（12 个 `src/` 源文件、8 个测试文件、构建产物 `lib/`、48 个单测通过）；模型卡片已改为 4 列精简行 + 本地 DSH 上下文预算，宿主入口固定独立 Cordis 行 id。
-> **真实宿主 / SDK 运行时集成验证规划中／未实现**：本机没有 DSH 宿主 API 的运行时验证环境，宿主面按已安装声明建模；
-> 自动发现回环端口、凭据自动派生、多模态能力核实、工具/图片支持等亦为规划中／未实现。
+> **当前状态：插件实现已落地**（14 个 `src/` 源文件、11 个测试文件、构建产物 `lib/`、69 个单测通过）；模型卡片为 4 列精简行 + 本地 DSH 上下文预算，宿主入口固定独立 Cordis 行 id，`0.1.1` 新增设置页连接表单与公开目录缓存，`0.2.0` 启动即自动同步本机已登录 DuMate 的账号状态、实时积分、当前 Inapp Key 与运行时模型目录。
+> **真实宿主验证与边界**：`0.1.0` 已在本机 DSH Desktop 宿主装机、HMR 激活且 `/api/dsh-connect-dumate/status` 返回 200；但实测发现 client 模块 `inject` 写成四个 npm 包名（宿主门检的是运行时服务名 `slots` / `locale`）导致模块永久 pending、设置页不出现，且没有 GUI 连接入口使 `DUMATE_BASE_URL` / `DUMATE_INAPP_KEY` 从未注入、空目录被 `buildModelCatalog` 丢弃、模型切换列表无 DuMate 分组。`0.1.1` 修复这两处，`0.2.0` 进一步去掉手填改为默认自动同步；**修复版均仅打包到工程目录由用户自行安装，0.1.1 / 0.2.0 尚未在真实宿主复测**，自动同步链路目前由离线单测、本机只读取证与同场景隔离渲染验证。
+> 多模态能力核实、工具/图片支持、自动续跑、账号池、DSML、CLI 等仍为规划中／未实现。回环端口与 Inapp Key 自动发现、账号公开投影与实时积分同步已在 `0.2.0` 实现，但只在 macOS + 本机桌面端已登录且运行时状态可读时生效；其它平台或桌面端未运行时保留手填回退。
 > 实测数据已就 `uin` 与昵称做脱敏处理（`<uin>` / `<nickname>`）；不含任何 token、凭据原文或 `X-Dumate-Inapp-Key` 值。
 
 ## 1. 目标与边界
@@ -32,29 +32,32 @@ dsh-subagent-default-model(MIT)──► dsh-connect-trae (MIT, LaoDing)      �
 仓库链接、版权与许可证逐项列于 `THIRD_PARTY_NOTICES.md` §2；`dsh-dumate-connect` 与
 `corrinehu/dsh-workbuddy-connect` 的仓库未公开／链接未核实（实测 404），本文不给出未核实 URL。
 
-## 3. 连接内核（已实现，宿主运行时验证规划中／未实现）
+## 3. 连接内核（已实现；`0.1.0` 装机验证，`0.1.1` / `0.2.0` 修复版待复测）
 
 ### 3.1 本地回环代理
 
-- 桌面端在本机提供 OpenAI 兼容代理，形态为 `http://127.0.0.1:<desk-main-port>/api/qianfanproxy/v1`；端口随实例变化，**不硬编码**。
-- 先前取证中观察到多个候选端口（49267 / 49268 / 39673 / 52371 / 52125 / 52666 / 19228）与 `X-Dumate-Inapp-Key` 头；这些是本机进程事实，不是可移植契约。
-- **已实现**：`src/provider.ts` 用 `@deepseek-ai/dsh-llm` 的 `LlmAdapter` 子类把纯文本/系统消息 POST 到 `<DUMATE_BASE_URL>/chat/completions` 并解析 SSE；`src/index.ts` 用 `ctx.llm.registerAdapter / registerConfigurableProviders / registerModelDiscovery` 装配，所有 provider 请求合并 `attributionHeaders()`。
-- **凭据由运行环境提供**：`DUMATE_BASE_URL`、`DUMATE_INAPP_KEY`、可选的 `DUMATE_CONFIG_PATH` / `DUMATE_CONFIG_TIMEOUT_MS` 均为进程环境变量；不自动发现端口、不自动派生 Inapp Key（规划中／未实现）。未配置时 `stream` 返回可操作诊断文本而非抛错。
+- 桌面端在本机提供 OpenAI 兼容代理，形态为 `http://127.0.0.1:<desk-main-port>/api/qianfanproxy/v1`；端口随实例变化，**不硬编码**。`0.2.0` 从桌面端运行时状态推导当前回环端口与基址，仅当配置中的 origin 等于 `http://127.0.0.1:<验活端口>` 时才采用，否则回退为验活端口 + `/api/qianfanproxy/v1`。
+- 先前取证观察到多个候选端口（49267 / 49268 / 39673 / 52371 / 52125 / 52666 / 19228）与 `X-Dumate-Inapp-Key` 头；`0.2.0` 本机只读取证见 52188 / 52493 / 52894 三个回环端口。这些都是本机进程事实，不是可移植契约；`app.asar` 的 `servicePortRange` 52000..52999 只作为验活候选范围。
+- **已实现**：`src/provider.ts` 用 `@deepseek-ai/dsh-llm` 的 `LlmAdapter` 子类把纯文本/系统消息 POST 到 `<DUMATE_BASE_URL>/chat/completions` 并解析 SSE；`src/index.ts` 用 `ctx.llm.registerAdapter / registerConfigurableProviders / registerModelDiscovery` 装配，所有 provider 请求合并 `attributionHeaders()`；启动时以串行 `sync()` 同步本机状态，目录变化时用 adapter handle 的 `replace` 发布 `llm/adapters-updated`。
+- **凭据来源（0.2.0 默认自动，手填仅回退）**：`DUMATE_BASE_URL`、`DUMATE_INAPP_KEY`、可选的 `DUMATE_CONFIG_PATH` / `DUMATE_CONFIG_TIMEOUT_MS` 均为进程环境变量。自动模式由 `src/local-discovery.ts` 从桌面端子进程 env dump 读取当前 Key 并回环验活后写入 `process.env`；设置页「连接本机 DuMate」只接受回环 http(s) 基址与 1..4096 长度的 Key，`CONNECT_ROUTE` 也接受 `{auto:true}` 从手填恢复自动。Key **仅内存**，绝不落盘、打印或回显；账号与积分同样只存内存，不进设置文件。未配置时 `stream` 返回可操作诊断文本而非抛错。
+- **本机自动发现**（0.2.0 新增，仅 macOS）：`src/local-discovery.ts` 按 mtime 从新到旧扫描最多 3 个 `electron.log` 及其轮转文件（每个 ≤8 MiB 全文，避免 512 KiB 尾部漏掉 env dump），用 `DUMATE_INAPP_KEY:` 后的 hex64 值取候选并新→旧逐个验活；端口从日志 `--port=` 与 `app.asar` 的 52000..52999 范围提取，逐个 GET `/health` 要求 200 + JSON + `controlPlane` / `opencode`，超时 1500ms。随后只读运行时 XDG `opencode.json`、`auth.json` 公开投影、`/api/dumate/points/quota_overview` 与 `/remaining`（超时 3000ms）；全部 IO 可注入以便测试。失败分类为 `unsupported-platform` / `duMate-not-running` / `credentials-unavailable` / `upstream catalog unavailable` 等，保留 last-good 缓存与手填回退。
 - 工具调用、图片输入、自动续跑、账号池、DSML、CLI 等能力**未实现**，不伪造支持。早期「`createProvider(...) + openAICompletionsApi()`」的方案已放弃，未进入源码。
 
-### 3.2 上游模型目录（数据基础已实测；解析与卡片已实现）
+### 3.2 模型目录（历史取证 + `0.2.0` 本机运行时目录；解析与卡片已实现）
 
-- 上游配置接口（`/v3/config` 形态）返回 **200、28 个模型**，其中 **16 个 `cli` 模型**。
-- 逐模型字段包含：**credits 倍率**、上下文/输出上限、**reasoning 档位**、**多模态标记**。
+- 历史上游配置接口（`/v3/config` 形态）返回 **200、28 个模型**，其中 **16 个 `cli` 模型**；`0.2.0` 本机活体 `/v3/config` 与 `/v1/models` 均返回 404（`dumate api not registered`），故运行时目录改由本机 XDG `opencode.json` 的 `provider.*.models` 字典读取，缺失时回退到 opencode 进程 `/provider`。
+- 历史逐模型字段包含：**credits 倍率**、上下文/输出上限、**reasoning 档位**、**多模态标记**；本机运行时条目给出 `id` / `limit.input` / `limit.output` / `modalities` / `thinking` / `temperature` / `top_p`，缺失字段一律不猜测。
 - 参照实现除 `id / name / tokens` 外**全部丢弃** —— 这是模型管理卡片必须重建字段映射的直接原因。
-- **已实现**：`src/catalog.ts` 完整保留字段；卡片精简为 4 列（启用 / 模型 / 最大上下文 / 本地 DSH 预算），行内合并名称、id、倍率与 CLI 标记，去掉 reasoning、多模态、输出上限三列；**刷新是草稿操作，需显式保存**；模型身份一律以 `provider + model id` 为连接键，显示名（含 ` · x<倍率>` 后缀）不参与映射。`src/context-budget.ts` 规定：最大上下文 ≤ 200K 固定用最大值，> 200K 默认 200K 且只能切到模型最大值，上限未知不显示预算控件且发现目录省略 `contextWindow`；不引入 500K 档。预算按模型持久化并作用于 `registerModelDiscovery` 的 `contextWindow`；radio 以 `fieldset` + `flex-wrap` 排列。
-- `src/index.ts` 的目录读取只发 GET，带只读路径闸门、归属头、超时、`redirect: "error"` 与 `cache: "no-store"`；失败只回类别化错误，不带 URL / 头 / 响应体。
-- 保存以插件自有 `SAVE_ROUTE` 为权威写入（`~/.dsh/dsh-connect-dumate.settings.json`，临时文件 + rename 原子替换 + 读回确认），闭合 `enabledModelIds` 与 `contextBudgets` 两字段白名单，并要求回环 Host/Origin 与 `x-dsh-dumate-write` 写专用头。宿主入口 `settingsNs` 固定为独立的 `CORDIS_ROW_ID = dsh-connect-dumate`，不再派生自 Loader 条目 id。不依赖未核实的 `settingsScope.set` 语义；**未对真实宿主运行时验证**。
-- **启动时序**：Desktop 上 `webServer` 可能晚于客户端挂载，卡片把目录/状态路由的 404/503 解释为「宿主路由尚未就绪」并以 3s 起、30s 封顶的指数退避自动重试，而非永久显示「读取失败」；该分类与退避节奏有单测覆盖，真实宿主时序**未验证**。
+- **已实现**：`src/catalog.ts` 完整保留历史上游字段，并新增 `LOCAL_MODEL_EXCLUDE` 过滤非聊天用途（`embed` / `rerank` / `ocr` / `mock` / `routing` / `validate` / `ppt` / `meeting` / `wiki` / `followup` / `artifact` / `image` / `mm` / `gui` / `aiassist` / `reason-summary` / `tm-` / `auto-model`）、要求输出含 `text` 且 `limit.output > 0`、按 id 去重、上限 200 条；实测 43 个 model key → 17 条 → **16 个唯一聊天模型 id**，`/provider` 精简条目缺 `modalities` 时允许回退且 `multimodalFlag` 记 null。卡片精简为 4 列（启用 / 模型 / 最大上下文 / 本地 DSH 预算），行内合并名称、id、倍率与 CLI 标记，去掉 reasoning、多模态、输出上限三列；**刷新是草稿操作，需显式保存**；模型身份一律以 `provider + model id` 为连接键，显示名（含 ` · x<倍率>` 后缀）不参与映射。`src/context-budget.ts` 规定：最大上下文 ≤ 200K 固定用最大值，> 200K 默认 200K 且只能切到模型最大值，上限未知不显示预算控件且发现目录省略 `contextWindow`；不引入 500K 档。预算按模型持久化并作用于 `registerModelDiscovery` 的 `contextWindow`；radio 以 `fieldset` + `flex-wrap` 排列。
+- `src/index.ts` 的上游目录读取只发 GET，带只读路径闸门、归属头、超时、`redirect: "error"` 与 `cache: "no-store"`；本机自动发现同样 GET-only + 回环护栏 + 超时，不写凭据文件、不解密 Cookie、不读 `.cookie-key` 或数据库。失败只回类别化错误，不带 URL / 头 / 响应体 / Key。
+- 保存与连接以插件自有 `SAVE_ROUTE` / `CONNECT_ROUTE` 为权威写入（`~/.dsh/dsh-connect-dumate.settings.json`，临时文件 + rename 原子替换 + 读回确认），设置文件采用五字段闭合白名单（`enabledModelIds` / `contextBudgets` / `baseUrl` / `cachedModels` / `cachedAt`）；两次写入都用 `patchStoredSettings` 局部合并，保存启用清单不会擦掉连接配置与目录缓存。`0.2.0` 的账号 / 积分 / Key / 端口状态**不写入该文件**，只在内存与 `STATUS` / `CATALOG` 的公开快照中投影。写操作要求回环 Host/Origin 与 `x-dsh-dumate-write` 专用头；`CONNECT_ROUTE` 另要求写专用头且响应不含 Key。宿主入口 `settingsNs` 固定为独立的 `CORDIS_ROW_ID = dsh-connect-dumate`，不再派生自 Loader 条目 id。不依赖未核实的 `settingsScope.set` 语义。
+- **目录缓存与模型切换列表**（0.1.1 新增，0.2.0 自动同步复用）：每次同步成功后把公开基址与模型元数据缓存到设置文件（逐项校验 id/name、去重、上限 200 条）；boot 时在 `registerAdapter` **之前** `adapter.setCatalog(cachedModels)`，使宿主 `listModels` 首刻非空、空分组不再被 `buildModelCatalog` 丢弃。目录变化时用 adapter handle 的 `replace([DUMATE_PROVIDER])` 触发 `commitRoutes` → `emitAdaptersUpdated()` → GUI `ctx.remote.$on("llm/adapters-updated")` 刷新选择器缓存；本机读取失败、缺 Key 或桌面端未运行时保留 last-good 缓存并只回类别化错误。目录来自本机运行时配置并带 `source` 标记（`local-config` / `live-provider` / `manual-upstream` / `cache`），不写死静态兜底目录。
+- **同步状态机与公开快照**（0.2.0 新增）：启动 `void sync()`、`registerModelDiscovery` 内 `await sync()`、目录/连接请求都汇入同一个串行 `sync()`（`syncInFlight` 去重）；自动成功时写 `process.env` 的两个变量并缓存公开基址 + 模型元数据，目录签名变化才 `publishCatalog()`。`STATUS` / `CATALOG` 追加 `account`（`connected` / `loginType` / `lastLogin` / `lastSuccessfulLoginAt` / `isActive` + 占位身份）、`credits`（`availablePoints` / `totalPoints` / `usedPoints` / `hasRemainingPoints` / `throttled` / `isSubscribed` / `syncedAt` / `stale` / `error`）、`connection`（`mode` = `auto` / `manual` / `unconfigured`，`baseUrl` / `hasKey` / `mainPort` / `opencodePort`）与 `source`。积分接口失败时数值为 null 且 `stale: true`，账号与目录仍保留；并发同步串行、落盘失败不阻断内存连接。
+- **启动时序**：Desktop 上 `webServer` 可能晚于客户端挂载，卡片把目录/状态路由的 404/503 解释为「宿主路由尚未就绪」并以 3s 起、30s 封顶的指数退避自动重试，而非永久显示「读取失败」；该分类与退避节奏有单测与同场景隔离渲染覆盖，真实 Desktop 启动时序仍未在宿主复现。
 
 ### 3.3 凭据与隐私
 
-- 凭据只做只读可达性核对；探针/实现均不打印 token、不调用刷新凭据接口、不写凭据文件。
+- 凭据只做只读可达性核对；探针/实现均不打印 token / Inapp Key、不调用刷新凭据接口、不解密 Cookie、不读 `.cookie-key`、不写凭据文件。自动发现取到的 Key 只写 `process.env`，重启后由下次同步重新取证。
 - `uin`、昵称、账号标识在日志、文档、探针输出中统一替换为 `<uin>` / `<nickname>`。
 - `.gitignore` 忽略 `node_modules`、`lib/`、`.env*`、`*.key`、`credentials*.json`、日志与 `probe-output/`。
 
@@ -62,14 +65,15 @@ dsh-subagent-default-model(MIT)──► dsh-connect-trae (MIT, LaoDing)      �
 
 | # | 项目 | 结果 | 取证方式 |
 | --- | --- | --- | --- |
-| 1 | 上游模型目录 | 28 个模型（16 个 `cli`），带 credits 倍率、reasoning 档位、多模态标记、上下文/输出上限；参照实现仅保留 `id/name/tokens` | 只读 GET 探针 `scripts/probe-models.mjs` |
-| 2 | 积分 | 本机 DuMate 凭据**均可用**，积分 **7150**；倍率随模型不同 | 只读 GET 探针 `scripts/probe-credits.mjs` |
-| 3 | 凭据可达性 | 本机凭据状态均可用；`uin=<uin>`、昵称=`<nickname>`（已脱敏） | 只读 GET 探针 `scripts/probe-account.mjs` |
+| 1 | 历史上游模型目录 | 28 个模型（16 个 `cli`），带 credits 倍率、reasoning 档位、多模态标记、上下文/输出上限；参照实现仅保留 `id/name/tokens`；0.2.0 本机活体 `/v3/config` 与 `/v1/models` 均 404 | 只读 GET 探针 `scripts/probe-models.mjs` + 本机只读取证 |
+| 2 | 积分 | 历史记录 **7150** 已过期；`0.2.0` 本机活体 `quota_overview` 单次快照 `totalPoints=10150`、`usedPoints=0`、可用 **10150**，`remaining.hasRemainingPoints=true`；倍率随模型不同 | 只读 GET 探针 `scripts/probe-credits.mjs`（不固化数值）+ `src/local-discovery.ts` 实时取证 |
+| 3 | 凭据可达性 | 本机凭据状态均可用；`uin=<uin>`、昵称=`<nickname>`（已脱敏）；`0.2.0` 从 `auth.json` 只投影 `loginType` / `lastLogin` / `lastSuccessfulLoginAt` / `isActive`，身份恒为占位 | 只读 GET 探针 `scripts/probe-account.mjs` + `src/local-discovery.ts` 只读公开投影 |
 | 4 | 本机回环端点 | **待补充实证** —— 用户说明在「并证实」处被截断，未给出第 4 项结论；本文不推断补齐 | 只读 GET 探针 `scripts/probe-local-endpoint.mjs` 预留 |
+| 5 | `0.2.0` 本机自动取证 | 轮转日志 hex64 Key 候选逐个验活（有效端口 52493 / `controlPlane`）；运行时 XDG `opencode.json` 43 个 model key → 过滤去重 16 个唯一聊天 id；`auth.json` 公开登录状态；`quota_overview` 可用 10150；52188 / 52894 / 52493 三端口形态；`/v3/config`、`/v1/models` 404 | `src/local-discovery.ts` 的 GET-only 本机取证与离线单测（IO 全可注入） |
 
-> 脱敏口径：只保留可复核的聚合数字与字段形态；不记录原始 `uin`、昵称、token、请求头值、凭据文件路径内容或完整响应体。
-> 数字口径：28 / 16 / 7150 均按用户提供的实测值原样记录，未做换算，也未把 7150 误写成可用额度上限。
-> 说明：以上记录来自用户提供的实证与只读探针设计；本轮实现未新增本机实测，探针复跑结果以本机当前状态为准。
+> 脱敏口径：只保留可复核的聚合数字与字段形态；不记录原始 `uin`、昵称、token、Inapp Key、请求头值、凭据文件路径内容或完整响应体。
+> 数字口径：28 / 16 / 7150 是用户提供的历史实测值，原样记录且明确标注过期；`10150 / 0 / 10150` 与 43→16 是 `0.2.0` 本机只读活体证据，运行时重新读取，不写成常量或可用额度上限。
+> 说明：历史记录来自用户提供的实证与只读探针设计；`0.2.0` 新增的本机只读取证不消耗积分、不发起 chat completion、不写宿主 / profile 目录，所得数值只用于校验自动同步链路，探针复跑结果以本机当前状态为准。
 
 ## 5. 源文件头标注规范
 
@@ -104,21 +108,24 @@ dsh-subagent-default-model(MIT)──► dsh-connect-trae (MIT, LaoDing)      �
 
 | 文件 | 参考了谁 | 参考了什么 | 改动了什么 | 状态 |
 | --- | --- | --- | --- | --- |
-| `src/index.ts` | `corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu）；`dingminhua/dsh-connect-workbuddy`（MIT, LaoDing）；`dsh-connect-doubao`（MIT, Wahwayhale）旁证 | 宿主入口的注册/释放链与 `ctx.inject(["webServer"])` 三条路由装配；回环护栏；逐模型 `contextBudgets` 字典 | 上游只发 GET 且合并 `attributionHeaders()`；`settingsNs` 固定独立 `CORDIS_ROW_ID`；Config / status / save 同时承载两字段并把预算传给发现目录；自有设置文件为权威写入并读回；响应不含凭据；未验证真实宿主运行时 | 已落地 |
+| `src/index.ts` | `corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu）；`dingminhua/dsh-connect-workbuddy`（MIT, LaoDing）；`dsh-connect-doubao`（MIT, Wahwayhale）旁证 | 宿主入口的注册/释放链与 `ctx.inject(["webServer"])` 四条路由装配；回环护栏；adapter handle 的 `replace` 发布 `llm/adapters-updated`；逐模型 `contextBudgets` 字典 | 上游只发 GET 且合并 `attributionHeaders()`；`settingsNs` 固定独立 `CORDIS_ROW_ID`；Config / status / save / connect 承载五字段并把预算传给发现目录；自有设置文件为权威写入并读回；公开目录缓存首刻可见、刷新失败保留 last-good；`0.2.0` 串行 `sync()` / `syncFromLocal()` 装配本机账号 / 积分 / Key / 端口状态，`CONNECT_ROUTE` 支持 `{auto:true}`，`STATUS` / `CATALOG` 追加 `account` / `credits` / `connection` / `source` 公开快照；响应与设置文件绝不含 Key；`0.1.0` 装机验证，`0.1.1` / `0.2.0` 修复版待复测 | 已落地 |
 | `src/provider.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`dumate2api`（MIT）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | 本机回环 `chat/completions` 流式调用；`LlmAdapter` / `StreamChunk` / `FinishReason` 协议 | 改为 `LlmAdapter` 子类、POST 纯文本 + SSE 解析、归属头、缺配置中文诊断；`listModels` 只回 SDK 允许字段 | 已落地 |
-| `src/catalog.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`dumate2api`（MIT）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | `/v3/config` 模型目录字段及「丢弃除 id/name/tokens 外字段」的行为 | 完整保留 credits / reasoning / 多模态 / 上限；`toDiscoveredModels(models, enabledIds?, contextBudgets?)` 按本地预算换算 `contextWindow`；`provider + model id` 唯一连接键；缺上限不猜 | 已落地 |
+| `src/catalog.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`dumate2api`（MIT）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | `/v3/config` 模型目录字段及「丢弃除 id/name/tokens 外字段」的行为 | 完整保留 credits / reasoning / 多模态 / 上限；新增 `parseLocalProviderConfig` / `parseLiveProvider` 解析本机运行时 `provider.*.models`（过滤非聊天用途、按 id 去重、≤200 条、缺 `modalities` 可回退）；`toDiscoveredModels(models, enabledIds?, contextBudgets?)` 按本地预算换算 `contextWindow`；`provider + model id` 唯一连接键；缺上限不猜 | 已落地 |
 | `src/credentials.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | 本机已登录会话的只读取证与诊断脱敏 | 收紧为 GET-only 路径闸门、不刷新/不写盘/不打印值；`uin` / 昵称占位 | 已落地 |
-| `src/settings-store.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing）；`dsh-connect-doubao`（MIT, Wahwayhale）旁证 | 插件自有设置文件的原子写与读回；逐模型预算字典 | 只持久化 `enabledModelIds` 与 `contextBudgets` 两个闭合字段；新增 `writeStoredSettings` 一次写两字段；路径可注入以便测试；坏文件容错；绝不写凭据 | 已落地 |
-| `src/client.ts` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | client 的 `locale.register/bind`、`slots.inject`、`settings.section` 四段装配与 `configForms`；keyed 插槽行键约定 | 只保留最小装配；name / bundle / row / section 全部使用独立 `CORDIS_ROW_ID`，行键为 `id#id`；卡片失败局部捕获；未声明服务用 `ctx.get`；未验证真实宿主运行时 | 已落地 |
-| `src/model-card.tsx` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | 模型卡片的刷新 / 勾选 / 显式保存与表格布局；`fieldset` radio 与 `flex-wrap`；404/503 退避重试 | 精简为 4 列（启用 / 模型 / 最大上下文 / 预算），行内合并名称、id、倍率与 CLI；> 200K 才显示 200K 与模型最大值两档 radio，≤ 200K 显示固定值、未知上限不显示控件；404/503 自动退避重试；刷新只改草稿；自有 `SAVE_ROUTE` 权威写入 + 两字段回读 | 已落地 |
+| `src/settings-store.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing）；`dsh-connect-doubao`（MIT, Wahwayhale）旁证 | 插件自有设置文件的原子写与读回；逐模型预算字典 | 五字段闭合白名单（`enabledModelIds` / `contextBudgets` / `baseUrl` / `cachedModels` / `cachedAt`）；`writeStoredSettings` 全量写、`patchStoredSettings` 局部合并；缓存目录逐项校验且上限 200 条；路径可注入以便测试；坏文件容错；绝不写 Key | 已落地 |
+| `src/connection.ts` | 无第三方参考实现 | 无 | `normaliseLoopbackBaseUrl` 只接受回环 http(s) 基址（拒凭据、query、fragment、非回环 host）并去尾斜杠；SSRF 护栏的最小闭环 | 已落地 |
+| `src/local-discovery.ts` | 无第三方参考实现 | 无 | darwin-only 的本机只读取证：轮转日志全文扫描与 hex64 Key 候选、端口提取、`/health` 逐个验活、配置 origin 一致性校验、`auth.json` 公开登录投影、`quota_overview` + `remaining` 实时积分、运行时 `opencode.json` / `/provider` 目录回退；纯函数 `extractInAppKey` / `extractServicePorts` / `projectAccount` / `parseQuotaOverview` / `pickLoopbackBaseUrl` 与可注入 `DiscoveryIO`；Key 只返回内存值，不打印、不落盘、不回显 | 已落地 |
+| `src/client.ts` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | client 的 `locale.register/bind`、`slots.inject`、`settings.section` 四段装配与 `configForms`；keyed 插槽行键约定 | 只保留最小装配；`inject = ["slots", "locale"]` 用宿主运行时服务名（`0.1.0` 曾误写四个 npm 包名导致模块永久 pending，`0.1.1` 修复）；name / bundle / row / section 全部使用独立 `CORDIS_ROW_ID`，行键为 `id#id`；卡片失败局部捕获；未声明服务用 `ctx.get` | 已落地 |
+| `src/model-card.tsx` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | 模型卡片的刷新 / 勾选 / 显式保存与表格布局；`fieldset` radio 与 `flex-wrap`；404/503 退避重试 | 精简为 4 列（启用 / 模型 / 最大上下文 / 预算），行内合并名称、id、倍率与 CLI；> 200K 才显示 200K 与模型最大值两档 radio，≤ 200K 显示固定值、未知上限不显示控件；新增账号 / 积分 / 目录来源 / 连接模式区块与「自动同步本机 DuMate」按钮（`{auto:true}`，不传 Key）；「连接本机 DuMate」表单降级为手填回退（基址 text + Key password 非受控 ref + Connect 按钮，提交后清空 Key 输入框）；404/503 自动退避重试；刷新只改草稿；自有 `SAVE_ROUTE` 权威写入 + 五字段回读 | 已落地 |
 | `src/context-budget.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, Copyright (c) 2026 LaoDing） | `effectiveContextBudget(native, saved)` 的 `Math.min` 夹取与逐模型预算字典 | 档位收敛为「≤200K 固定最大值 / >200K 默认 200K 且只能切到模型最大值」两档，不引入 500K；未知/无效上限返回 null；宽松与严格两档校验 | 已落地 |
 | `src/native-modality.ts` | 无第三方参考实现 | 无 | 精确 id 核验表取代前缀/族匹配；默认表为空，未登记一律「待核实」；卡片不再展示该列，但口径仍保留 | 已落地 |
 | `src/card-state.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, Copyright (c) 2026 LaoDing） | 把 404/503 解释为「宿主尚无此路由」并以指数退避重试的节奏 | 「刷新只重建草稿、saved 永不被刷新改写」的纯状态机；同时承载逐模型预算草稿（默认档不存条目）与 `classifyRouteReadiness` / `nextRetryDelay` | 已落地 |
-| `src/contract.ts` | 无第三方参考实现 | 无 | 宿主路由与浏览器卡片共享契约（provider id、独立 `CORDIS_ROW_ID`、`CONTEXT_BUDGETS_FIELD`、路由、字段、19 个文案键） | 已落地 |
-| `src/locale.ts` | 无第三方参考实现 | 无 | 19 个中英文案键，覆盖精简行、预算单选、固定值与重试提示，与 `CardCopy` 一一对应 | 已落地 |
-| `tests/*.test.ts`（8 个） | 无第三方参考实现 | 无 | 48 个用例：目录解析与预算换算、上下文预算规则、状态机与 404/503 退避、凭据只读、provider 协议、宿主路由护栏、独立行 id 与预算持久化、客户端独立行 id、四探针静态契约 | 已落地 |
+| `src/contract.ts` | 无第三方参考实现 | 无 | 宿主路由与浏览器卡片共享契约（provider id、独立 `CORDIS_ROW_ID`、`CONTEXT_BUDGETS_FIELD`、四条路由、字段、37 个文案键、`DumateAccountSnapshot` / `DumateCreditsSnapshot` / `ConnectionMode` / `CatalogSource` / `ConnectionSnapshot` / `DumateCatalogResponse` 六个公开快照类型） | 已落地 |
+| `src/locale.ts` | 无第三方参考实现 | 无 | 37 个中英文案键（含 8 个连接表单键与 10 个账号 / 积分 / 自动同步键），覆盖精简行、预算单选、固定值、连接状态、登录状态、可用积分与目录来源，与 `CardCopy` 一一对应 | 已落地 |
+| `tests/*.test.ts`（11 个） | 无第三方参考实现 | 无 | 69 个用例：目录解析与预算换算（含本机运行时配置与 `/provider` 回退）、上下文预算规则、状态机与 404/503 退避、凭据只读、provider 协议、四条宿主路由与护栏、连接表单凭据隔离、回环基址归一化、设置文件五字段白名单与缓存校验、缓存目录首刻可见与 last-good、独立行 id 与预算持久化、客户端运行时 inject、本机自动发现（轮转日志全文扫描、Key 逐个回环验活、账号公开投影、实时积分、非 darwin / 缺 Key / 全部验活失败）、四探针静态契约 | 已落地 |
+| `tests/local-discovery.test.ts`（1 个） | 无第三方参考实现 | 无 | 10 个用例：5 个纯函数 + 5 个 `discoverLocalState` 场景（600 KiB padding 使 Key 落在 512 KiB 尾部之外 → 轮转日志全文扫描选中较旧但验活通过的 Key；配置缺失 → `/provider` 回退；配置 origin 不符或外部主机 → fallback BASE；quota 404 → `credits.stale` 但账号/目录保留；非 darwin → unsupported-platform、全部 Key 验活失败 → duMate-not-running、无 Key → credentials-unavailable）；不接触真实 home / 网络 / 凭据 | 已落地 |
 | `scripts/probe-models.mjs` | `dumate2api`（MIT）间接地证；`dsh-dumate-connect`（MIT, Corrine Hu） | 上游模型目录接口形态（字段名） | 只发 GET、不打印凭据、不写盘、输出聚合且脱敏 | 已落地 |
-| `scripts/probe-credits.mjs` | 无第三方参考实现 | 无 | 只读积分 GET、脱敏聚合输出 | 已落地 |
+| `scripts/probe-credits.mjs` | 无第三方参考实现 | 无 | 只读积分 GET、脱敏聚合输出；不固化历史点数，实时值由 `src/local-discovery.ts` 读取 | 已落地 |
 | `scripts/probe-account.mjs` | `dsh-dumate-connect`（MIT, Corrine Hu） | 本机凭据可达性核对思路 | 不打印任何值、不刷新、`uin` / 昵称占位脱敏 | 已落地 |
 | `scripts/probe-local-endpoint.mjs` | `dumate2api`（MIT） | 回环代理端点形态 | 只做 GET 可达性/版本形态核对，不写状态、不固化端口 | 已落地 |
 | `tsdown.config.ts` / `vitest.config.ts` | 无第三方参考实现 | 无 | node 入口产出 `lib/index.js` + 类型、client 入口 CJS 包装；测试仅收集 `tests/**/*.test.ts` | 已落地 |
@@ -134,8 +141,8 @@ dsh-subagent-default-model(MIT)──► dsh-connect-trae (MIT, LaoDing)      �
 1. **未核实链接**：`dsh-dumate-connect` 与 `corrinehu/dsh-workbuddy-connect` 仓库实测 404，任何文档不得给出猜测 URL；如日后公开，先在 `THIRD_PARTY_NOTICES.md` 补链接。
 2. **截断的实证**：第 4 项结论缺失，标「待补充实证」，不靠推断补齐。
 3. **字段不等于能力**：上游多模态标记只是上游字段；核验表默认为空，卡片精简后不再展示该列，也不宣称多模态能力可用。
-4. **端口是本机事实**：候选端口不可移植；当前由 `DUMATE_BASE_URL` 环境变量给出，自动发现规划中／未实现。
+4. **端口与 Key 是本机运行时事实**：候选端口不可移植，Key 每次桌面端启动轮换；`0.2.0` 已实现按 mtime 扫描最多 3 个轮转日志（每个 ≤8 MiB 全文）、逐个回环 GET `/health` 验活与配置 origin 校验，非 macOS / 桌面端未运行 / Key 不可得时保留环境变量与手填回退。验活只证明本机可用，不证明真实宿主插件装配生效。
 5. **隐私**：任何日志/文档/探针输出都不得出现原始 `uin`、昵称、token 或请求头值。
-6. **宿主集成未验证**：typecheck / 48 个单测 / 构建 / `npm pack --dry-run` 均已通过；隔离渲染的 Before/After 同场景截图只证明卡片精简行与预算 radio 布局，不代表真实宿主装配生效。404/503 退避只在单测与隔离渲染中验证，真实 Desktop 启动时序未验证。本机无真实 DSH 宿主运行时验证环境；`settingsScope`、事件名、路由注册与客户端装配按已安装声明建模，装机冒烟规划中／未实现。
-7. **未实现不写成现状**：自动凭据派生、工具/图片、自动续跑、账号池、DSML、CLI 与多模态能力核实一律标「规划中／未实现」。
+6. **修复版真实宿主复测未完成**：typecheck / 69 个单测 / 构建 / `npm pack --dry-run` 均已通过；同场景隔离渲染的 Before/After 截图证明配置卡片、连接表单与账号/积分区块的布局变化，不代表真实宿主装配生效。`0.1.0` 已在本机 DSH Desktop 宿主装机、HMR 激活、`status` 200，但暴露「client 模块 pending 导致无配置页」与「无连接入口导致模型列表为空」两症状；`0.1.1` 与 `0.2.0` 按用户要求只打包到工程目录，由用户自行安装后复核，尚未在真实宿主复测。`0.2.0` 的自动发现由离线单测（可注入 IO，不接触真实 home / 网络 / 凭据）与本机只读取证覆盖；404/503 退避、连接注入、目录缓存发布与真实 Desktop 启动时序仍未在宿主复现。
+7. **未实现不写成现状**：工具/图片、自动续跑、账号池、DSML、CLI 与多模态能力核实一律标「规划中／未实现」；自动凭据发现已实现，不得再写成规划中，但也只在 macOS + 已登录桌面端生效。
 8. **Apache-2.0 边界**：本项目不复制、不修改 `dsh-codex-connect` 源码；若将来引入，先更新 `THIRD_PARTY_NOTICES.md` §3 的 NOTICE 与改动声明。

@@ -3,7 +3,9 @@
  * 参考了什么：上游 /v3/config 模型目录字段（credits 倍率、reasoning 档位、多模态标记、上下文/输出上限），以及「除 id/name/tokens 外全部丢弃」的行为
  * 改动了什么：完整保留逐模型字段而非丢弃；以 provider + model id 作为唯一连接键、显示名后缀不参与映射；
  *             发现目录的 contextWindow 改为「本地 DSH 上下文预算」结果（≤200K 固定最大值，>200K 默认 200K 或切到模型最大值）；
- *             刷新只产出草稿目录；未核实的多模态交给 native-modality 精确核验，不猜测；输出统一为只读聚合结构。
+ *             刷新只产出草稿目录；未核实的多模态交给 native-modality 精确核验，不猜测；输出统一为只读聚合结构；
+ *             0.2.0 新增本机运行时 opencode.json 的 provider.*.models 字典解析（过滤非聊天用途、按 id 去重）与 /provider 回退解析；
+ *             /provider 的精简条目没有 modalities，回退时只看输出上限与用途过滤，不猜测多模态。
  */
 import { DUMATE_PROVIDER, type DumateModel } from "./contract";
 import { effectiveContextWindow } from "./context-budget";
@@ -91,6 +93,80 @@ export function parseUpstreamConfig(payload: unknown): readonly DumateModel[] {
     });
   }
   return out;
+}
+
+/** 运行时 opencode.json 的 provider.*.models 是字典；过滤非聊天用途、按 id 去重，产出宿主可接受的完整目录。 */
+export const LOCAL_MODEL_EXCLUDE = /embed|rerank|ocr|mock|routing|validate|ppt|meeting|wiki|followup|artifact|image|mm|gui|aiassist|reason-summary|tm-|auto-model/i;
+export const LOCAL_MODEL_LIMIT = 200;
+
+/** /provider 的精简条目没有 modalities 字段；回退解析时只看输出上限与用途过滤，不猜测多模态。 */
+function modelFromLocalEntry(key: string, raw: unknown, allowMissingModalities: boolean): DumateModel | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const id = typeof rec.id === "string" && rec.id.length > 0 ? rec.id : key;
+  if (typeof id !== "string" || id.length === 0) return null;
+  if (LOCAL_MODEL_EXCLUDE.test(key) || LOCAL_MODEL_EXCLUDE.test(id)) return null;
+  const limit = rec.limit && typeof rec.limit === "object" && !Array.isArray(rec.limit)
+    ? rec.limit as Record<string, unknown> : {};
+  const output = limit.output;
+  if (typeof output !== "number" || !Number.isFinite(output) || output <= 0) return null;
+  const modalities = rec.modalities && typeof rec.modalities === "object" && !Array.isArray(rec.modalities)
+    ? rec.modalities as Record<string, unknown> : {};
+  const outputModalities = Array.isArray(modalities.output)
+    ? modalities.output.filter((x): x is string => typeof x === "string") : [];
+  if (outputModalities.length === 0 && !allowMissingModalities) return null;
+  if (outputModalities.length > 0 && !outputModalities.includes("text")) return null;
+  const inputModalities = Array.isArray(modalities.input)
+    ? modalities.input.filter((x): x is string => typeof x === "string") : [];
+  const input = typeof limit.input === "number" && Number.isFinite(limit.input) && limit.input > 0
+    ? limit.input as number : null;
+  return {
+    id,
+    name: typeof rec.name === "string" && rec.name.length > 0 ? rec.name as string : id,
+    cli: false,
+    creditMultiplier: null,
+    contextWindow: input,
+    maxOutputTokens: output,
+    reasoningTiers: [],
+    reasoning: false,
+    multimodalFlag: outputModalities.length === 0 ? null : inputModalities.includes("image"),
+    rawFieldKeys: Object.keys(rec),
+  };
+}
+
+function collectLocalModels(payload: unknown, allowMissingModalities: boolean): readonly DumateModel[] {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
+  const provider = (payload as Record<string, unknown>)["provider"];
+  const groups: unknown[] = [];
+  if (provider && typeof provider === "object" && !Array.isArray(provider)) {
+    groups.push(...Object.values(provider as Record<string, unknown>));
+  }
+  const all = (payload as Record<string, unknown>)["all"];
+  if (Array.isArray(all)) groups.push(...all);
+  const seen = new Set<string>();
+  const out: DumateModel[] = [];
+  for (const group of groups) {
+    if (!group || typeof group !== "object" || Array.isArray(group)) continue;
+    const models = (group as Record<string, unknown>)["models"];
+    if (!models || typeof models !== "object" || Array.isArray(models)) continue;
+    for (const [key, raw] of Object.entries(models as Record<string, unknown>)) {
+      const model = modelFromLocalEntry(key, raw, allowMissingModalities);
+      if (model === null || seen.has(model.id) || out.length >= LOCAL_MODEL_LIMIT) continue;
+      seen.add(model.id);
+      out.push(model);
+    }
+  }
+  return out;
+}
+
+/** 权威目录源：运行时 XDG opencode.json 的 provider.*.models 字典（43 项 → 16 个唯一聊天模型 id）。 */
+export function parseLocalProviderConfig(payload: unknown): readonly DumateModel[] {
+  return collectLocalModels(payload, false);
+}
+
+/** 回退目录源：opencode SPA 的 GET /provider（2 provider × 2 model），只在运行时配置不可用时用。 */
+export function parseLiveProvider(payload: unknown): readonly DumateModel[] {
+  return collectLocalModels(payload, true);
 }
 
 /** 显示名带积分倍率后缀，仅用于展示，从不参与 provider+id 映射。 */

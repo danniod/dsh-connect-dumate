@@ -1,9 +1,9 @@
 /**
  * 参考了谁：无第三方参考实现
  * 参考了什么：无
- * 改动了什么：本项目自行定义精简模型卡片与本地 DSH 上下文预算的 19 个中英文案键，与 src/contract.ts 的 CardCopy 一一对应；
- *             去掉 reasoning / 多模态 / 输出上限三列旧文案，新增预算、固定档与「宿主路由尚未挂载」重试提示；
- *             未核实字段不写成已实现。
+ * 改动了什么：本项目自行定义精简模型卡片、本地 DSH 上下文预算与连接表单的 37 个中英文案键，与 src/contract.ts 的 CardCopy 一一对应；
+ *             去掉 reasoning / 多模态 / 输出上限三列旧文案，新增预算、固定档、「宿主路由尚未挂载」重试提示、连接表单的 8 个键，
+ *             以及 0.2.0 本机账号/积分/自动同步的 10 个键；未核实字段不写成已实现。
  */
 import type { CardCopy } from "./contract";
 
@@ -26,7 +26,25 @@ export const zh: CardCopy = {
   fixed: "固定",
   cli: "CLI",
   error: "读取失败",
-  retrying: "宿主路由尚未挂载，正在自动重试…",
+  retrying: "主机路由尚未挂载，正在自动重试…",
+  connectionTitle: "连接本机 DuMate",
+  connectionHint: "默认自动读取本机已登录 DuMate 的回环地址与 Inapp Key；Key 只在当前进程内存中，不落盘、不回显。自动发现不可用时可手动填写。",
+  baseUrlLabel: "回环代理地址",
+  inappKeyLabel: "Inapp Key",
+  connect: "连接",
+  connected: "已连接",
+  configured: "已配置",
+  unconfigured: "未配置",
+  accountTitle: "本机账号",
+  loggedIn: "已登录",
+  loggedOut: "未登录",
+  creditsLabel: "可用积分",
+  creditsStale: "积分暂时不可用",
+  throttled: "已限流",
+  autoSync: "自动同步本机 DuMate",
+  autoMode: "自动",
+  manualMode: "手动",
+  syncSource: "目录来源",
 };
 
 export const en: CardCopy = {
@@ -49,4 +67,22 @@ export const en: CardCopy = {
   cli: "CLI",
   error: "Load failed",
   retrying: "Host route not mounted yet, retrying automatically…",
+  connectionTitle: "Connect local DuMate",
+  connectionHint: "By default the logged-in local DuMate loopback URL and Inapp Key are discovered automatically. The key stays in process memory only, never persisted or echoed. Fill in manually when auto discovery is unavailable.",
+  baseUrlLabel: "Loopback base URL",
+  inappKeyLabel: "Inapp Key",
+  connect: "Connect",
+  connected: "Connected",
+  configured: "Configured",
+  unconfigured: "Not configured",
+  accountTitle: "Local account",
+  loggedIn: "Logged in",
+  loggedOut: "Not logged in",
+  creditsLabel: "Available points",
+  creditsStale: "Points temporarily unavailable",
+  throttled: "Throttled",
+  autoSync: "Auto-sync local DuMate",
+  autoMode: "Auto",
+  manualMode: "Manual",
+  syncSource: "Catalog source",
 };

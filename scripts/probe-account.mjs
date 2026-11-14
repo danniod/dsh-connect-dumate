@@ -132,7 +132,7 @@ function analyze(r) {
     secretFieldsFound: keys.filter(isSecret).length
   });
   emit('desensitisedIdentity', { uin: UIN, nickname: NICKNAME });
-  console.log('note: credential-free GET; the recorded measurement says all local DuMate credentials are usable with 7150 points (docs/DESIGN.md §4).');
+  console.log('note: credential-free GET; 0.2.0 reads the signed-in account state and live quota via src/local-discovery.ts; no point value is hard-coded here (docs/DESIGN.md §4).');
   console.log('note: no token is printed, no credential file is read, no refresh endpoint is called, nothing is written.');
 }
 

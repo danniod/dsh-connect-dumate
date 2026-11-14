@@ -1,12 +1,14 @@
 /**
  * 参考了谁：无第三方参考实现
  * 参考了什么：无
- * 改动了什么：本项目的模型目录解析单测：验证完整字段不丢弃、显示名后缀不参与连接键，以及发现目录按本地 DSH 上下文预算换算 contextWindow；不引用上游源码。
+ * 改动了什么：本项目的模型目录解析单测：验证完整字段不丢弃、显示名后缀不参与连接键、发现目录按本地 DSH 上下文预算换算 contextWindow，
+ *             以及本机运行时 opencode.json / /provider 回退目录的过滤、去重、上限与形态校验；不引用上游源码。
  */
 import { describe, it, expect } from "vitest";
 import {
   findModelList, parseUpstreamConfig, displayNameOf, identityKeyOf,
   toDiscoveredModels, summariseCatalog, DEFAULT_PROVIDER,
+  parseLocalProviderConfig, parseLiveProvider, LOCAL_MODEL_LIMIT,
 } from "../src/catalog";
 import type { DumateModel } from "../src/contract";
 
@@ -92,5 +94,95 @@ describe("upstream catalog parsing", () => {
     expect(toDiscoveredModels(models, undefined, { large: 500000 })[2].contextWindow).toBe(200000);
     expect(toDiscoveredModels(models, undefined, { small: 1000000 })[0].contextWindow).toBe(128000);
     expect(toDiscoveredModels([models[3]], undefined, { unknown: 1000000 })[0]).not.toHaveProperty("contextWindow");
+  });
+});
+
+describe("local provider config parsing", () => {
+  it("keeps chat-capable models, drops utility ids and deduplicates by id", () => {
+    const models = parseLocalProviderConfig({
+      provider: {
+        QianfanPersonalQuota: {
+          options: { baseURL: "http://127.0.0.1:52493/api/qianfanproxy/v1" },
+          models: {
+            "glm-5": {
+              id: "glm-5", name: "Qianfan GLM-5",
+              limit: { input: 192000, output: 128000 },
+              modalities: { input: ["text", "image"], output: ["text"] },
+            },
+            "glm-53": {
+              id: "glm-53", name: "GLM 5.3",
+              limit: { input: 1048576, output: 65536 },
+              modalities: { input: ["text"], output: ["text"] },
+            },
+            "duplicate-id": {
+              id: "glm-5", name: "Duplicate",
+              limit: { input: 192000, output: 128000 },
+              modalities: { input: ["text"], output: ["text"] },
+            },
+            "qwen3-embedding-4b": {
+              id: "qwen3-embedding-4b", limit: { input: 8192, output: 4096 },
+              modalities: { input: ["text"], output: ["text"] },
+            },
+            "model-routing": {
+              id: "model-routing", limit: { input: 8192, output: 4096 },
+              modalities: { input: ["text"], output: ["text"] },
+            },
+            "no-output": {
+              id: "no-output", limit: { input: 8192, output: 0 },
+              modalities: { input: ["text"], output: ["text"] },
+            },
+            "image-only": {
+              id: "image-only", limit: { input: 8192, output: 4096 },
+              modalities: { input: ["image"], output: ["image"] },
+            },
+          },
+        },
+      },
+    });
+    expect(models.map((m) => m.id)).toEqual(["glm-5", "glm-53"]);
+    expect(models[0]).toMatchObject({
+      id: "glm-5", name: "Qianfan GLM-5", cli: false, creditMultiplier: null,
+      contextWindow: 192000, maxOutputTokens: 128000, reasoning: false,
+      multimodalFlag: true,
+    });
+    expect(models[0].rawFieldKeys).toContain("modalities");
+    expect(models[1]).toMatchObject({ contextWindow: 1048576, maxOutputTokens: 65536, multimodalFlag: false });
+    expect(parseLocalProviderConfig(null)).toEqual([]);
+  });
+
+  it("caps a large config at LOCAL_MODEL_LIMIT", () => {
+    const models: Record<string, unknown> = {};
+    for (let i = 0; i < LOCAL_MODEL_LIMIT + 5; i += 1) {
+      models["m" + String(i)] = {
+        id: "m" + String(i), limit: { input: 8192, output: 4096 },
+        modalities: { input: ["text"], output: ["text"] },
+      };
+    }
+    const parsed = parseLocalProviderConfig({ provider: { p: { models } } });
+    expect(parsed).toHaveLength(LOCAL_MODEL_LIMIT);
+    expect(parsed.at(-1)!.id).toBe("m" + String(LOCAL_MODEL_LIMIT - 1));
+  });
+
+  it("falls back to a slim /provider payload without modalities", () => {
+    const payload = {
+      all: [
+        { id: "QianfanPersonalQuota", models: {
+          "glm-5": { id: "glm-5", name: "Qianfan GLM-5", limit: { context: 192000, input: 192000, output: 128000 }, capabilities: ["temperature"] },
+          "model-artifact-validate": { id: "model-artifact-validate", limit: { context: 192000, output: 128000 } },
+        } },
+        { id: "qianfan-multimodal", models: {
+          "model-mm": { id: "model-mm", limit: { output: 128000 } },
+        } },
+      ],
+      default: "glm-5", connected: [],
+    };
+    const live = parseLiveProvider(payload);
+    expect(live.map((m) => m.id)).toEqual(["glm-5"]);
+    expect(live[0]).toMatchObject({
+      id: "glm-5", name: "Qianfan GLM-5", contextWindow: 192000,
+      maxOutputTokens: 128000, multimodalFlag: null,
+    });
+    expect(parseLiveProvider({ all: [] })).toEqual([]);
+    expect(parseLiveProvider(null)).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "dsh-connect-dumate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "DSH Connect DuMate",
   "description": "Connect DeepSeek Harness (DSH) to a locally installed DuMate (Baidu Dazi) desktop app",
   "license": "MIT",

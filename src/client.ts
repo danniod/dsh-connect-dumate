@@ -2,8 +2,9 @@
  * 参考了谁：dingminhua/dsh-connect-workbuddy（MIT, Copyright (c) 2026 LaoDing）；dingminhua/dsh-connect-trae（MIT, Copyright (c) 2026 LaoDing）——插件外观与结构的基准
  * 参考了什么：client 入口的 locale.register / locale.bind / slots.inject / settings.section 四段装配，以及 configForms 的 settingsScope 注入
  * 改动了什么：只保留模型管理卡片所需的最小装配；文案改为精简模型行与本地 DSH 上下文预算的中英双语键；
+ *             inject 只声明浏览器运行时服务名 slots / locale（不是 npm 包名），否则整个 client 模块会一直 pending、设置页不注册；
  *             keyed 插槽的行 id 一律取独立的 CORDIS_ROW_ID（row key 按宿主约定写成 id#id），不复用其它插件条目；
- *             卡片失败被局部捕获且不影响 host provider；未声明服务用 ctx.get(name) 安全读取；未对真实宿主/SDK 运行时验证。
+ *             卡片失败被局部捕获且不影响 host provider；未声明服务用 ctx.get(name) 安全读取。
  */
 import { LOCALE_NAMESPACE, CORDIS_ROW_ID } from "./contract";
 import type { CardCopy } from "./contract";
@@ -24,12 +25,8 @@ interface MinimalContext {
 }
 
 export const name = CORDIS_ROW_ID;
-export const inject = [
-  "@deepseek-ai/dsh-client-ui-settings",
-  "@deepseek-ai/dsh-client-ui-slots",
-  "@deepseek-ai/dsh-client-ui-settings-plugins",
-  "@deepseek-ai/dsh-client-locale",
-];
+/** Cordis fiber.inject 门检的是运行时服务名；写成 npm 包名会让本模块一直 pending，配置页不会注册。 */
+export const inject = ["slots", "locale"];
 export { zh, en };
 export const translator = { zh, en };
 

@@ -1,19 +1,27 @@
 /**
  * 参考了谁：corrinehu/dsh-workbuddy-connect（MIT, Copyright (c) 2026 Corrine Hu）——连接内核的参照；dingminhua/dsh-connect-workbuddy（MIT, Copyright (c) 2026 LaoDing）——插件外观与结构的基准；dsh-connect-doubao（MIT, Wahwayhale）——路由护栏旁证
  * 参考了什么：宿主插件入口的 registerAdapter / registerConfigurableProviders / registerModelDiscovery / ctx.effect 释放链，
- *             经 ctx.inject(["webServer"]) 注册回环目录/状态/保存路由的装配顺序，以及逐模型 contextBudgets 字典的设置形态
+ *             经 ctx.inject(["webServer"]) 注册回环目录/状态/保存路由的装配顺序，以及 adapter handle 的 replace 发布 llm/adapters-updated 的做法
  * 改动了什么：settingsNs 固定为独立的 CORDIS_ROW_ID，不再读取 Loader 条目 id；Config 与状态/保存路由同时承载逐模型本地 DSH 上下文预算，
  *             发现目录用 effectiveContextWindow 换算 contextWindow；上游 /v3/config 仍只发 GET 且合并 attributionHeaders()；
  *             保存以插件自有文件为权威写入并读回确认，闭合字段白名单 + 回环 Origin + 写专用头；路由响应不含任何凭据值；
- *             webServer 未挂载期间由卡片按 404/503 自行退避重试；未对真实宿主/SDK 运行时验证。
+ *             新增 CONNECT_ROUTE：把回环基址与 Inapp Key 注入进程环境（Key 仅内存、绝不落盘/回显），持久化公开基址与模型目录缓存，
+ *             使模型切换列表在宿主重启后首刻非空，并在目录变化时发布 llm/adapters-updated；刷新失败保留 last-good 缓存；
+ *             webServer 未挂载期间由卡片按 404/503 自行退避重试；
+ *             0.2.0 起启动即串行同步本机已登录 DuMate 的公开账号状态、实时积分与运行时模型目录，
+ *             每次同步按 mtime 从新到旧扫描轮转日志、逐个回环验活当前 Inapp Key（仅内存），目录变化发布 adapters-updated；
+ *             CONNECT_ROUTE 的 {auto:true} 可从手填回退恢复自动模式，同步失败一律保留 last-good 缓存。
  */
 import z from "@deepseek-ai/schemastery";
 import { attributionHeaders } from "@deepseek-ai/dsh-llm";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   PLUGIN_ID, PLUGIN_NAME, CORDIS_ROW_ID, DUMATE_PROVIDER,
-  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD,
+  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE,
+  ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD,
   type DumateModel, type DumateCatalogSnapshot,
+  type DumateAccountSnapshot, type DumateCreditsSnapshot,
+  type ConnectionSnapshot, type ConnectionMode, type CatalogSource,
 } from "./contract";
 import { parseUpstreamConfig, summariseCatalog, toDiscoveredModels } from "./catalog";
 import { normaliseContextBudgets, strictContextBudgets } from "./context-budget";
@@ -23,11 +31,21 @@ import {
   DEFAULT_CONFIG_PATH, DEFAULT_CONFIG_TIMEOUT_MS,
 } from "./provider";
 import { assertReadOnlyPath, desensitiseIdentity } from "./credentials";
-import { readStoredSettings, writeStoredSettings, settingsFilePath } from "./settings-store";
+import { normaliseLoopbackBaseUrl, LOOPBACK_HOSTS } from "./connection";
+import { readStoredSettings, patchStoredSettings, settingsFilePath } from "./settings-store";
+import {
+  defaultDiscoveryIO, discoverLocalState, unconnectedAccount, emptyCredits,
+  type DiscoveryIO, type DiscoveryResult,
+} from "./local-discovery";
 
-/** 宿主面按本机已安装 SDK 声明建模，未对真实宿主/SDK 运行时验证（A4）。 */
+/** 宿主面按本机已安装 SDK 声明建模；registerAdapter 返回的句柄可 replace 以发布 adapters-updated。 */
+interface AdapterHandle {
+  (): void;
+  replace?: (providers: string[]) => void;
+}
+
 interface LlmLike {
-  registerAdapter(providers: string[], adapter: DumateAdapter): () => void;
+  registerAdapter(providers: string[], adapter: DumateAdapter): AdapterHandle;
   registerConfigurableProviders(entries: readonly {
     provider: string; displayName: string; settingsNs: string;
     settingsPath: readonly string[]; declared: boolean;
@@ -76,8 +94,6 @@ function json(res: ServerResponse, status: number, payload: unknown): void {
   });
   res.end(body);
 }
-
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 function loopbackHostHeader(req: IncomingMessage): boolean {
   const host = req.headers.host;
@@ -136,12 +152,15 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 export interface ApplyOptions {
   /** 仅供测试与自托管时覆盖默认 ~/.dsh 设置文件路径，避免测试写入真实宿主目录。 */
   settingsFile?: string;
+  /** 传 null 停用本机自动发现（单测/自托管），缺省启用默认只读 IO；可注入假 IO 做离线验证。 */
+  discovery?: DiscoveryIO | null;
 }
 
 export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOptions = {}): void {
   // 独立的 Cordis 行 id：绝不从 Loader 条目 id 或其它插件名派生。
   const settingsNs = CORDIS_ROW_ID;
   const storePath = options.settingsFile ?? settingsFilePath();
+  const discovery = options.discovery === undefined ? defaultDiscoveryIO() : options.discovery;
 
   // 文件优先于 Loader 传入的配置：它是唯一可落盘的副本。
   const stored = readStoredSettings(storePath);
@@ -159,9 +178,46 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   }
 
   const adapter = new DumateAdapter();
-  let models: readonly DumateModel[] = [];
-  let discoveredAt: number | null = null;
+  // 缓存目录在 registerAdapter 之前写入 adapter，使宿主首刻 listModels 即非空。
+  let models: readonly DumateModel[] = stored.cachedModels ?? [];
+  adapter.setCatalog(models);
+  let discoveredAt: number | null = stored.cachedAt ?? null;
+  let catalogFromCache = stored.cachedModels !== undefined;
   let catalogError: string | null = null;
+  let adapterHandle: AdapterHandle | undefined;
+  let catalogSource: CatalogSource = stored.cachedModels !== undefined ? "cache" : "manual-upstream";
+  let account: DumateAccountSnapshot = unconnectedAccount();
+  let credits: DumateCreditsSnapshot = emptyCredits();
+  let mainPort: number | null = null;
+  let opencodePort: number | null = null;
+  let manualConnection = false;
+  let autoConnected = false;
+
+  const configuredState = (): boolean =>
+    Boolean(process.env[DUMATE_BASE_URL_ENV]) && Boolean(process.env[DUMATE_INAPP_KEY_ENV]);
+
+  const connectionState = (): ConnectionSnapshot => {
+    let mode: ConnectionMode;
+    if (manualConnection) mode = "manual";
+    else if (autoConnected) mode = "auto";
+    else if (discovery === null) mode = configuredState() ? "manual" : "unconfigured";
+    else mode = "unconfigured";
+    return {
+      mode,
+      baseUrl: process.env[DUMATE_BASE_URL_ENV] ?? readStoredSettings(storePath).baseUrl ?? "",
+      hasKey: Boolean(process.env[DUMATE_INAPP_KEY_ENV]),
+      mainPort,
+      opencodePort,
+    };
+  };
+
+  /** STATUS/CATALOG 共享的公开快照：账号只含登录状态与占位身份，积分不含任何凭据。 */
+  const statusExtras = () => ({
+    account,
+    credits,
+    connection: connectionState(),
+    source: catalogSource,
+  });
 
   const snapshot = (): DumateCatalogSnapshot => ({
     provider: DUMATE_PROVIDER,
@@ -170,53 +226,120 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     discoveredAt,
   });
 
+  const modelSignature = (list: readonly DumateModel[]): string =>
+    JSON.stringify(list.map((m) => [m.id, m.name]));
+
+  /** 目录变化后发布 llm/adapters-updated，GUI 模型选择器才会丢弃旧缓存重新 listModels。 */
+  const publishCatalog = (): void => {
+    try {
+      adapterHandle?.replace?.([DUMATE_PROVIDER]);
+    } catch {
+      // 事件是宿主扩展；缺失或抛错不应影响 provider。
+    }
+  };
+
   /** 唯一的「读上游」动作：GET、只读路径闸门、归属头、超时、不打印任何值。 */
   const refreshCatalog = async (): Promise<void> => {
+    const before = modelSignature(models);
     const baseUrl = process.env[DUMATE_BASE_URL_ENV];
     const inappKey = process.env[DUMATE_INAPP_KEY_ENV];
     const path = process.env[DUMATE_CONFIG_PATH_ENV] || DEFAULT_CONFIG_PATH;
     const rawTimeout = Number(process.env[DUMATE_CONFIG_TIMEOUT_ENV] ?? DEFAULT_CONFIG_TIMEOUT_MS);
     const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_CONFIG_TIMEOUT_MS;
     if (!baseUrl) {
-      models = [];
-      adapter.setCatalog([]);
-      discoveredAt = null;
+      // 不清空 models：保留缓存目录，让模型切换列表首刻非空。
       catalogError = "DUMATE_BASE_URL is not set";
-      return;
+    } else {
+      try {
+        assertReadOnlyPath(path);
+        const root = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+        const response = await fetch(root + path, {
+          method: "GET",
+          redirect: "error",
+          cache: "no-store",
+          headers: {
+            ...attributionHeaders(),
+            accept: "application/json",
+            ...(inappKey ? { "X-Dumate-Inapp-Key": inappKey } : {}),
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!response.ok) throw new Error("upstream not ok");
+        models = parseUpstreamConfig(await response.json() as unknown);
+        adapter.setCatalog(models);
+        discoveredAt = Date.now();
+        catalogFromCache = false;
+        catalogError = null;
+      } catch {
+        // 只回一个类别，不把 URL / 头 / 响应体带回浏览器；保留 last-good 缓存。
+        catalogError = "upstream catalog unavailable";
+      }
     }
-    try {
-      assertReadOnlyPath(path);
-      const root = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
-      const response = await fetch(root + path, {
-        method: "GET",
-        redirect: "error",
-        cache: "no-store",
-        headers: {
-          ...attributionHeaders(),
-          accept: "application/json",
-          ...(inappKey ? { "X-Dumate-Inapp-Key": inappKey } : {}),
-        },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!response.ok) throw new Error("upstream not ok");
-      models = parseUpstreamConfig(await response.json() as unknown);
-      adapter.setCatalog(models);
-      discoveredAt = Date.now();
-      catalogError = null;
-    } catch {
-      // 只回一个类别，不把 URL / 头 / 响应体带回浏览器。
-      models = [];
-      adapter.setCatalog([]);
-      discoveredAt = null;
-      catalogError = "upstream catalog unavailable";
-    }
+    if (before !== modelSignature(models)) publishCatalog();
   };
 
-  let adapterRelease: (() => void) | undefined;
+  let syncInFlight: Promise<void> | null = null;
+
+  /** 只读取证本机 DuMate：账号公开状态、实时积分、当前 Key 与运行时模型目录；失败保留 last-good 缓存。 */
+  const syncFromLocal = async (): Promise<void> => {
+    let result: DiscoveryResult;
+    try {
+      result = await discoverLocalState(discovery as DiscoveryIO);
+    } catch {
+      catalogError = "local discovery failed";
+      credits = { ...credits, stale: true, error: catalogError };
+      return;
+    }
+    const before = modelSignature(models);
+    account = result.account;
+    if (!result.ok) {
+      catalogError = result.error ?? "local discovery failed";
+      credits = { ...credits, stale: true, error: catalogError };
+      return;
+    }
+    // 每次同步都重新取证并验活 Key，DuMate 重启导致 Key 轮换后自动恢复。
+    process.env[DUMATE_BASE_URL_ENV] = result.baseUrl;
+    process.env[DUMATE_INAPP_KEY_ENV] = result.inappKey; // Key 仅写进程内存，绝不落盘 / 回显 / 打印。
+    mainPort = result.mainPort;
+    opencodePort = result.opencodePort;
+    autoConnected = true;
+    credits = result.credits;
+    catalogError = null;
+    if (result.models.length > 0) {
+      models = result.models;
+      adapter.setCatalog(models);
+      discoveredAt = Date.now();
+      catalogFromCache = false;
+      catalogSource = result.source;
+      try {
+        patchStoredSettings({
+          baseUrl: result.baseUrl, cachedModels: [...models], cachedAt: discoveredAt,
+        }, storePath);
+      } catch { /* 落盘失败不影响本次内存连接 */ }
+    } else {
+      catalogSource = "cache";
+      catalogError = "local catalog unavailable";
+      try { patchStoredSettings({ baseUrl: result.baseUrl }, storePath); } catch { /* 同上 */ }
+    }
+    if (before !== modelSignature(models)) publishCatalog();
+  };
+
+  /** 全局串行同步：自动模式读本机；手填模式沿用上游 GET；并发请求共享同一次结果。 */
+  const sync = (): Promise<void> => {
+    if (syncInFlight !== null) return syncInFlight;
+    const run = async (): Promise<void> => {
+      if (discovery !== null && !manualConnection) await syncFromLocal();
+      else await refreshCatalog();
+    };
+    const pending = run().finally(() => { syncInFlight = null; });
+    syncInFlight = pending;
+    return pending;
+  };
+
   let directoryRelease: (() => void) | undefined;
   let discoveryRelease: (() => void) | undefined;
   try {
-    adapterRelease = ctx.llm.registerAdapter([DUMATE_PROVIDER], adapter);
+    adapterHandle = ctx.llm.registerAdapter([DUMATE_PROVIDER], adapter);
     directoryRelease = ctx.llm.registerConfigurableProviders([{
       provider: DUMATE_PROVIDER,
       displayName: PLUGIN_NAME,
@@ -225,17 +348,17 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       declared: false,
     }]);
     ctx.effect(() => () => {
-      adapterRelease?.();
+      adapterHandle?.();
       directoryRelease?.();
       discoveryRelease?.();
     }, "dsh-connect-dumate: dispose");
     discoveryRelease = ctx.llm.registerModelDiscovery(settingsNs, async (request) => {
       if (request.provider !== undefined && request.provider !== DUMATE_PROVIDER) return [];
-      await refreshCatalog();
+      await sync();
       return toDiscoveredModels(models, enabledIds, contextBudgets);
     });
   } catch (error) {
-    adapterRelease?.();
+    adapterHandle?.();
     directoryRelease?.();
     discoveryRelease?.();
     ctx.logger?.error("dsh-connect-dumate: provider registration failed", error);
@@ -262,8 +385,8 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       return;
     }
     if (!guard(req, res, false)) return;
-    await refreshCatalog();
-    json(res, 200, { ok: catalogError === null, error: catalogError, ...snapshot() });
+    await sync();
+    json(res, 200, { ok: catalogError === null, error: catalogError, fromCache: catalogFromCache, ...snapshot(), ...statusExtras() });
   };
 
   const statusHandler = (req: IncomingMessage, res: ServerResponse): void => {
@@ -273,13 +396,89 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     }
     if (!guard(req, res, false)) return;
     const current = readStoredSettings(storePath);
+    const envBase = process.env[DUMATE_BASE_URL_ENV];
     json(res, 200, {
       ok: true,
       [ENABLED_MODEL_IDS_FIELD]: current.enabledModelIds ?? [],
       [CONTEXT_BUDGETS_FIELD]: current.contextBudgets ?? {},
       provider: DUMATE_PROVIDER,
-      configured: Boolean(process.env[DUMATE_BASE_URL_ENV]) && Boolean(process.env[DUMATE_INAPP_KEY_ENV]),
+      configured: Boolean(envBase) && Boolean(process.env[DUMATE_INAPP_KEY_ENV]),
+      baseUrl: current.baseUrl ?? (typeof envBase === "string" ? envBase : ""),
+      hasKey: Boolean(process.env[DUMATE_INAPP_KEY_ENV]),
+      catalogFromCache,
       identity: desensitiseIdentity(),
+      ...statusExtras(),
+    });
+  };
+
+  /** 连接表单：校验回环基址、把凭据注入进程环境（Key 仅内存）、持久化公开基址与目录缓存。 */
+  const connectHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== "POST") {
+      json(res, 405, { error: "method not allowed" });
+      return;
+    }
+    if (!guard(req, res, true)) return;
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      json(res, 400, { ok: false, error: "invalid body" });
+      return;
+    }
+    const fields = (body as Record<string, unknown> | null) ?? {};
+    if (fields["auto"] === true) {
+      if (discovery === null) {
+        json(res, 400, { ok: false, error: "auto discovery disabled" });
+        return;
+      }
+      manualConnection = false;
+      autoConnected = false;
+      delete process.env[DUMATE_BASE_URL_ENV];
+      delete process.env[DUMATE_INAPP_KEY_ENV];
+      await sync();
+      json(res, 200, {
+        ok: catalogError === null,
+        configured: configuredState(),
+        baseUrl: process.env[DUMATE_BASE_URL_ENV] ?? "",
+        totalModels: models.length,
+        error: catalogError,
+        ...statusExtras(),
+      });
+      return;
+    }
+    const baseUrl = normaliseLoopbackBaseUrl(fields["baseUrl"]);
+    const inappKey = fields["inappKey"];
+    if (baseUrl === null) {
+      json(res, 400, { ok: false, error: "invalid baseUrl" });
+      return;
+    }
+    if (typeof inappKey !== "string" || inappKey.length === 0 || inappKey.length > 4096) {
+      json(res, 400, { ok: false, error: "invalid inappKey" });
+      return;
+    }
+    // 手填连接优先于自动发现；{auto:true} 可随时恢复自动模式。
+    manualConnection = true;
+    autoConnected = false;
+    process.env[DUMATE_BASE_URL_ENV] = baseUrl;
+    process.env[DUMATE_INAPP_KEY_ENV] = inappKey;
+    await refreshCatalog();
+    if (catalogError === null) catalogSource = "manual-upstream";
+    try {
+      patchStoredSettings({
+        baseUrl,
+        ...(catalogError === null ? { cachedModels: [...models], cachedAt: Date.now() } : {}),
+      }, storePath);
+    } catch {
+      // 落盘失败不影响本次内存中的连接；下一轮启动仍可用环境变量。
+    }
+    // 响应绝不含 inappKey，也不含任何凭据值。
+    json(res, 200, {
+      ok: catalogError === null,
+      configured: true,
+      baseUrl,
+      totalModels: models.length,
+      error: catalogError,
+      ...statusExtras(),
     });
   };
 
@@ -309,7 +508,8 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       return;
     }
     try {
-      const committed = writeStoredSettings({
+      // 局部合并：保存启用清单/预算时不擦掉已持久化的 baseUrl 与目录缓存。
+      const committed = patchStoredSettings({
         [ENABLED_MODEL_IDS_FIELD]: value as string[],
         [CONTEXT_BUDGETS_FIELD]: budgets,
       }, storePath);
@@ -335,6 +535,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       releases.push(server.register({ kind: "exact", path: CATALOG_ROUTE, handler: catalogHandler }));
       releases.push(server.register({ kind: "exact", path: STATUS_ROUTE, handler: statusHandler }));
       releases.push(server.register({ kind: "exact", path: SAVE_ROUTE, handler: saveHandler }));
+      releases.push(server.register({ kind: "exact", path: CONNECT_ROUTE, handler: connectHandler }));
       webCtx.effect(() => () => {
         for (const release of releases) {
           try {
@@ -349,7 +550,8 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     }
   });
 
-  void refreshCatalog();
+  // 启动即尝试本机自动发现；失败时保留 last-good 缓存与手填回退。
+  void sync();
 }
 
 export default { name, inject, apply };

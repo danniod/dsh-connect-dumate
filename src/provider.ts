@@ -114,7 +114,7 @@ export class DumateAdapter extends LlmAdapter {
     if (!baseUrl) missing.push(DUMATE_BASE_URL_ENV);
     if (!inappKey) missing.push(DUMATE_INAPP_KEY_ENV);
     const text = missing.length > 0
-      ? `DuMate 连接尚未配置：请在插件设置中填写 ${missing.join(" 与 ")}（本机回环代理地址与本机 Inapp Key）。设置保存在本机，不会打印或上传凭据。`
+      ? `DuMate 连接尚未配置：启动时会从本机已登录的 DuMate 自动读取 ${missing.join(" 与 ")}；若自动发现不可用，请在插件设置中点击「自动同步本机 DuMate」或手动填写回环地址与 Inapp Key。凭据只在进程内存中，不会打印或上传。`
       : null;
     const chunks: StreamChunk[] = text === null
       ? []

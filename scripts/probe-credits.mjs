@@ -152,10 +152,8 @@ function analyze(r) {
   emit('balanceFields', balance.slice(0, 20));
   emit('creditMultiplierDistribution', multipliers);
   emit('accountContext', {
-    measuredPoints: 7150,
-    credentialsUsable: true,
-    source: 'docs/DESIGN.md §4 (user-supplied local measurement, desensitised)',
-    note: 'live probe attaches no credential; 7150 is the recorded measurement, not re-read here'
+    source: 'docs/DESIGN.md §4 (historical measurement, marked stale in 0.2.0)',
+    note: 'live probe attaches no credential; no historical point value is hard-coded; runtime quota is read by src/local-discovery.ts'
   });
   console.log('note: no token, uin or nickname is printed; no credential is read, refreshed or written.');
 }
