@@ -75,10 +75,10 @@
 
 - 参考项目的设计事实只用于说明「为什么这样实现」，不构成运行时依赖、API 兼容承诺或背书。
 - 源文件头按 `docs/DESIGN.md` §5.3 的三字段规范标注「参考了谁 / 参考了什么 / 改动了什么」；
-   原创文件也要显式写明「无第三方参考实现」。本轮的 14 个 `src/` 文件、11 个 `tests/` 文件、两个构建配置、
+   原创文件也要显式写明「无第三方参考实现」。本轮的 14 个 `src/` 文件、13 个 `tests/` 文件、两个构建配置、
    `cordis.patch.yml` 与 4 个只读探针均已带三字段头；`0.1.1` 新增的 `src/connection.ts`、
    `tests/connection.test.ts`、`tests/settings-store.test.ts`，以及 `0.2.0` 新增的 `src/local-discovery.ts`、
-   `tests/local-discovery.test.ts` 亦已在 `docs/DESIGN.md` §5.3 登记。
+   `tests/local-discovery.test.ts` 以及本轮新增的 `tests/provider-protocol.test.ts`、`tests/runtime-integration.test.ts` 亦已在 `docs/DESIGN.md` §5.3 登记。
 - 任何新增参考项目、改动许可证、或把上游源码引入本仓库，都必须先更新本文件，再修改代码。
 
 ## 五、随包分发
