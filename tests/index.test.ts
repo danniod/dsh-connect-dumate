@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { apply, Config, name, inject } from "../src/index";
-import { PLUGIN_ID, CORDIS_ROW_ID, DUMATE_PROVIDER, CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD } from "../src/contract";
+import { PLUGIN_ID, CORDIS_ROW_ID, DUMATE_PROVIDER, CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, REWARDS_ROUTE, ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD, AUTO_SIGNIN_FIELD, AUTO_DRAW_FIELD, DEFAULT_ACCOUNT_REFRESH } from "../src/contract";
 import { DUMATE_BASE_URL_ENV, DUMATE_INAPP_KEY_ENV } from "../src/provider";
 import { writeStoredSettings } from "../src/settings-store";
 
@@ -118,6 +118,9 @@ describe("host entry", () => {
     expect(typeof Config).toBe("function");
     expect(Config.toString()).toContain("enabledModelIds?");
     expect(Config.toString()).toContain("contextBudgets?");
+    expect(Config.toString()).toContain("accountRefreshSeconds?");
+    expect(Config.toString()).toContain("autoSignin?");
+    expect(Config.toString()).toContain("autoDraw?");
   });
 
   it("uses the independent Cordis row id even when the loader entry id differs", () => {
@@ -129,15 +132,15 @@ describe("host entry", () => {
     expect(h.namespaces).toEqual([CORDIS_ROW_ID, CORDIS_ROW_ID]);
   });
 
-  it("registers adapter/provider/discovery plus four routes, and releases them on dispose", () => {
+  it("registers adapter/provider/discovery plus five routes, and releases them on dispose", () => {
     const h = harness();
     apply(h.ctx, {}, { settingsFile, discovery: null });
-    expect([...h.routes.keys()].sort()).toEqual([CATALOG_ROUTE, CONNECT_ROUTE, SAVE_ROUTE, STATUS_ROUTE].sort());
+    expect([...h.routes.keys()].sort()).toEqual([CATALOG_ROUTE, CONNECT_ROUTE, SAVE_ROUTE, STATUS_ROUTE, REWARDS_ROUTE].sort());
     for (const release of h.effects) release();
     expect(h.releases).toContain("adapter");
     expect(h.releases).toContain("directory");
     expect(h.releases).toContain("discovery");
-    for (const route of [CATALOG_ROUTE, CONNECT_ROUTE, SAVE_ROUTE, STATUS_ROUTE]) {
+    for (const route of [CATALOG_ROUTE, CONNECT_ROUTE, SAVE_ROUTE, STATUS_ROUTE, REWARDS_ROUTE]) {
       expect(h.releases).toContain(route);
     }
   });
@@ -292,13 +295,42 @@ describe("host entry", () => {
     await save(request("POST", { "x-dsh-dumate-write": "1" }, { [ENABLED_MODEL_IDS_FIELD]: ["a", "b"] }), accepted);
     expect(accepted.statusCode).toBe(200);
     expect(accepted.json()).toEqual({
-      ok: true, value: { [ENABLED_MODEL_IDS_FIELD]: ["a", "b"], [CONTEXT_BUDGETS_FIELD]: {} },
+      ok: true, value: {
+        [ENABLED_MODEL_IDS_FIELD]: ["a", "b"], [CONTEXT_BUDGETS_FIELD]: {},
+        [ACCOUNT_REFRESH_FIELD]: DEFAULT_ACCOUNT_REFRESH,
+        [AUTO_SIGNIN_FIELD]: false, [AUTO_DRAW_FIELD]: false,
+      },
     });
     expect(JSON.parse(readFileSync(settingsFile, "utf8"))).toEqual({ [ENABLED_MODEL_IDS_FIELD]: ["a", "b"] });
 
     const status = response();
     await h.routes.get(STATUS_ROUTE)!(request("GET"), status);
     expect(status.json()[ENABLED_MODEL_IDS_FIELD]).toEqual(["a", "b"]);
+  });
+
+  it("persists account refresh rate within the allowed tiers and rejects invalid tiers", async () => {
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile, discovery: null });
+    const save = h.routes.get(SAVE_ROUTE)!;
+
+    const invalid = response();
+    await save(request("POST", { "x-dsh-dumate-write": "1" }, {
+      [ENABLED_MODEL_IDS_FIELD]: [], [ACCOUNT_REFRESH_FIELD]: 42,
+    }), invalid);
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBe("invalid accountRefreshSeconds");
+
+    const accepted = response();
+    await save(request("POST", { "x-dsh-dumate-write": "1" }, {
+      [ENABLED_MODEL_IDS_FIELD]: [], [ACCOUNT_REFRESH_FIELD]: 15,
+    }), accepted);
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json().value).toMatchObject({ [ACCOUNT_REFRESH_FIELD]: 15 });
+    expect(JSON.parse(readFileSync(settingsFile, "utf8"))).toMatchObject({ [ACCOUNT_REFRESH_FIELD]: 15 });
+
+    const status = response();
+    await h.routes.get(STATUS_ROUTE)!(request("GET"), status);
+    expect(status.json()[ACCOUNT_REFRESH_FIELD]).toBe(15);
   });
 
   it("rejects non-loopback and cross-site origins", async () => {
@@ -340,6 +372,8 @@ describe("host entry", () => {
     expect(accepted.statusCode).toBe(200);
     expect(accepted.json().value).toEqual({
       [ENABLED_MODEL_IDS_FIELD]: ["ernie-pro"], [CONTEXT_BUDGETS_FIELD]: { "ernie-pro": 1000000 },
+      [ACCOUNT_REFRESH_FIELD]: DEFAULT_ACCOUNT_REFRESH,
+      [AUTO_SIGNIN_FIELD]: false, [AUTO_DRAW_FIELD]: false,
     });
     expect(JSON.parse(readFileSync(settingsFile, "utf8"))).toEqual({
       [ENABLED_MODEL_IDS_FIELD]: ["ernie-pro"], [CONTEXT_BUDGETS_FIELD]: { "ernie-pro": 1000000 },

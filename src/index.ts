@@ -17,11 +17,13 @@ import { attributionHeaders } from "@deepseek-ai/dsh-llm";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   PLUGIN_ID, PLUGIN_NAME, CORDIS_ROW_ID, DUMATE_PROVIDER,
-  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE,
-  ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD,
+  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, REWARDS_ROUTE,
+  ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
+  ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, AUTO_SIGNIN_FIELD, AUTO_DRAW_FIELD,
   type DumateModel, type DumateCatalogSnapshot,
   type DumateAccountSnapshot, type DumateCreditsSnapshot,
   type ConnectionSnapshot, type ConnectionMode, type CatalogSource,
+  type RewardsSnapshot, type RewardsResponse,
 } from "./contract";
 import { parseUpstreamConfig, summariseCatalog, toDiscoveredModels } from "./catalog";
 import { normaliseContextBudgets, strictContextBudgets } from "./context-budget";
@@ -33,6 +35,8 @@ import {
 import { assertReadOnlyPath, desensitiseIdentity } from "./credentials";
 import { normaliseLoopbackBaseUrl, LOOPBACK_HOSTS } from "./connection";
 import { readStoredSettings, patchStoredSettings, settingsFilePath } from "./settings-store";
+import { rewardsFilePath, localDayKey } from "./rewards-state";
+import { readRewardsSnapshot, runRewards } from "./rewards-service";
 import {
   defaultDiscoveryIO, discoverLocalState, unconnectedAccount, emptyCredits,
   type DiscoveryIO, type DiscoveryResult,
@@ -78,11 +82,18 @@ export const name = PLUGIN_ID;
 export const inject = ["llm"];
 
 /** Cordis 会对此调用 .validate()；字段标记为 volatile，缺省即「尚未配置」。 */
-export const Config = z.object({
+// 显式注解，避免 rolldown-plugin-dts 生成声明时把推断类型落到 pnpm 深层的 cosmokit 路径（TS2742）。
+export const Config: ReturnType<typeof z.object> = z.object({
   [ENABLED_MODEL_IDS_FIELD]: z.array(z.string()).default([]).volatile()
     .description("Enabled DuMate model ids. Empty or absent means the whole upstream catalog is offered."),
   [CONTEXT_BUDGETS_FIELD]: z.dict(z.number().step(1).min(1)).default({}).volatile()
     .description("Per-model local DSH context budget. Absent means the default 200K tier; the model's native maximum is the only alternative."),
+  [ACCOUNT_REFRESH_FIELD]: z.number().step(1).min(0).default(DEFAULT_ACCOUNT_REFRESH).volatile()
+    .description("Account active-detection interval in seconds; zero disables polling."),
+  [AUTO_SIGNIN_FIELD]: z.boolean().default(false).volatile()
+    .description("Auto daily sign-in using the local DuMate login session; opt-in, default off."),
+  [AUTO_DRAW_FIELD]: z.boolean().default(false).volatile()
+    .description("Auto daily growth-plan draw (points/virtual cards only); opt-in, default off."),
 });
 
 function json(res: ServerResponse, status: number, payload: unknown): void {
@@ -176,6 +187,54 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   if (contextBudgets === undefined) {
     contextBudgets = normaliseContextBudgets(supplied[CONTEXT_BUDGETS_FIELD]);
   }
+  let accountRefresh: number = stored.accountRefreshSeconds
+    ?? (typeof supplied[ACCOUNT_REFRESH_FIELD] === "number"
+      ? supplied[ACCOUNT_REFRESH_FIELD] as number
+      : DEFAULT_ACCOUNT_REFRESH);
+  if (!(ACCOUNT_REFRESH_OPTIONS as readonly number[]).includes(accountRefresh)) {
+    accountRefresh = DEFAULT_ACCOUNT_REFRESH;
+  }
+  // 每日签到/抽奖开关：opt-in，文件优先，缺省关闭。
+  let autoSignin = stored.autoSignin ?? (supplied[AUTO_SIGNIN_FIELD] === true);
+  let autoDraw = stored.autoDraw ?? (supplied[AUTO_DRAW_FIELD] === true);
+
+  /** 签到/抽奖的可注入选项：进度文件路径可覆盖（测试），凭据目录由调用方环境变量覆盖。 */
+  const rewardsOpts = () => ({ progressFile: rewardsFilePath() });
+  const rewardsConfig = () => ({ autoSignin, autoDraw });
+  let rewardsSnapshot: RewardsSnapshot | null = null;
+  let rewardsBusy: Promise<unknown> | null = null;
+  /** 已尝试自动执行的本地日键；跨天后重置，使长期运行的宿主每天都能自动签到/抽奖。 */
+  let rewardsRanDay: string | null = null;
+
+  /** 刷新签到/抽奖的只读状态；失败时回退为不含凭据的最小快照。 */
+  const refreshRewards = async (): Promise<RewardsSnapshot> => {
+    try {
+      rewardsSnapshot = await readRewardsSnapshot(rewardsConfig(), rewardsOpts());
+    } catch {
+      rewardsSnapshot = {
+        day: "", signedToday: null, totalSigninTimes: null,
+        signinDone: false, drawDone: false, remainingDraws: null,
+        lastPrize: null, physicalPrizeNotice: null,
+        autoSignin, autoDraw, lastError: "unavailable",
+      };
+    }
+    return rewardsSnapshot;
+  };
+
+  /** 执行一次自动签到/抽奖（每天首次触发一次，按本地日键去重），串行去重。 */
+  const autoRunRewards = async (): Promise<void> => {
+    const today = localDayKey(Date.now());
+    if (rewardsRanDay === today || (!autoSignin && !autoDraw)) return;
+    if (rewardsBusy !== null) return;
+    rewardsRanDay = today;
+    const pending = (async () => {
+      try { await runRewards(rewardsConfig(), rewardsOpts(), "auto"); }
+      catch { /* 自动执行失败不改变配置，状态刷新会带上错误类别 */ }
+      await refreshRewards();
+    })().finally(() => { rewardsBusy = null; });
+    rewardsBusy = pending;
+    await pending;
+  };
 
   const adapter = new DumateAdapter();
   // 缓存目录在 registerAdapter 之前写入 adapter，使宿主首刻 listModels 即非空。
@@ -395,12 +454,18 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       return;
     }
     if (!guard(req, res, false)) return;
+    // 卡片会周期性轮询 STATUS；借此检测跨天并触发当天首次自动签到/抽奖。
+    void autoRunRewards();
     const current = readStoredSettings(storePath);
     const envBase = process.env[DUMATE_BASE_URL_ENV];
     json(res, 200, {
       ok: true,
       [ENABLED_MODEL_IDS_FIELD]: current.enabledModelIds ?? [],
       [CONTEXT_BUDGETS_FIELD]: current.contextBudgets ?? {},
+      [ACCOUNT_REFRESH_FIELD]: current.accountRefreshSeconds ?? accountRefresh,
+      [AUTO_SIGNIN_FIELD]: current.autoSignin ?? autoSignin,
+      [AUTO_DRAW_FIELD]: current.autoDraw ?? autoDraw,
+      rewards: rewardsSnapshot,
       provider: DUMATE_PROVIDER,
       configured: Boolean(envBase) && Boolean(process.env[DUMATE_INAPP_KEY_ENV]),
       baseUrl: current.baseUrl ?? (typeof envBase === "string" ? envBase : ""),
@@ -507,24 +572,104 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       json(res, 400, { ok: false, error: "invalid contextBudgets" });
       return;
     }
+    const rawRefresh = fields[ACCOUNT_REFRESH_FIELD];
+    if (rawRefresh !== undefined && !(ACCOUNT_REFRESH_OPTIONS as readonly unknown[]).includes(rawRefresh)) {
+      json(res, 400, { ok: false, error: "invalid accountRefreshSeconds" });
+      return;
+    }
+    const refreshPatch = rawRefresh === undefined ? {} : { [ACCOUNT_REFRESH_FIELD]: rawRefresh as number };
+    const rawAutoSignin = fields[AUTO_SIGNIN_FIELD];
+    const rawAutoDraw = fields[AUTO_DRAW_FIELD];
+    if (rawAutoSignin !== undefined && typeof rawAutoSignin !== "boolean") {
+      json(res, 400, { ok: false, error: "invalid autoSignin" });
+      return;
+    }
+    if (rawAutoDraw !== undefined && typeof rawAutoDraw !== "boolean") {
+      json(res, 400, { ok: false, error: "invalid autoDraw" });
+      return;
+    }
+    const rewardsPatch = {
+      ...(rawAutoSignin === undefined ? {} : { [AUTO_SIGNIN_FIELD]: rawAutoSignin as boolean }),
+      ...(rawAutoDraw === undefined ? {} : { [AUTO_DRAW_FIELD]: rawAutoDraw as boolean }),
+    };
     try {
-      // 局部合并：保存启用清单/预算时不擦掉已持久化的 baseUrl 与目录缓存。
+      // 局部合并：保存启用清单/预算/刷新频率/签到抽奖开关时不擦掉已持久化的 baseUrl 与目录缓存。
       const committed = patchStoredSettings({
         [ENABLED_MODEL_IDS_FIELD]: value as string[],
         [CONTEXT_BUDGETS_FIELD]: budgets,
+        ...refreshPatch,
+        ...rewardsPatch,
       }, storePath);
       enabledIds = committed.enabledModelIds;
       contextBudgets = committed.contextBudgets;
+      if (committed.accountRefreshSeconds !== undefined) accountRefresh = committed.accountRefreshSeconds;
+      if (committed.autoSignin !== undefined) autoSignin = committed.autoSignin;
+      if (committed.autoDraw !== undefined) autoDraw = committed.autoDraw;
+      // 若用户刚开启自动签到/抽奖，重置「每天一次」标记，使本次会话即可执行。
+      if (rawAutoSignin === true || rawAutoDraw === true) rewardsRanDay = null;
       json(res, 200, {
         ok: true,
         value: {
           [ENABLED_MODEL_IDS_FIELD]: committed.enabledModelIds ?? [],
           [CONTEXT_BUDGETS_FIELD]: committed.contextBudgets ?? {},
+          [ACCOUNT_REFRESH_FIELD]: committed.accountRefreshSeconds ?? accountRefresh,
+          [AUTO_SIGNIN_FIELD]: committed.autoSignin ?? autoSignin,
+          [AUTO_DRAW_FIELD]: committed.autoDraw ?? autoDraw,
         },
       });
     } catch {
       json(res, 500, { ok: false, error: "write failed" });
     }
+  };
+
+  /** 签到/抽奖路由：GET 只读状态；POST 手动触发（body.action = signin|draw|both）。 */
+  const rewardsHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== "GET" && req.method !== "POST") {
+      json(res, 405, { error: "method not allowed" });
+      return;
+    }
+    const write = req.method === "POST";
+    if (!guard(req, res, write)) return;
+    if (!write) {
+      await refreshRewards();
+      const payload: RewardsResponse = {
+        ok: true,
+        rewards: rewardsSnapshot ?? {
+          day: "", signedToday: null, totalSigninTimes: null,
+          signinDone: false, drawDone: false, remainingDraws: null,
+          lastPrize: null, physicalPrizeNotice: null,
+          autoSignin, autoDraw, lastError: null,
+        },
+      };
+      json(res, 200, payload);
+      return;
+    }
+    if (rewardsBusy !== null) {
+      await rewardsBusy;
+    }
+    let body: unknown;
+    try { body = await readJsonBody(req); } catch { body = undefined; }
+    const requested = ((body as Record<string, unknown> | null) ?? {})["action"];
+    const which = requested === "signin" || requested === "draw" ? requested : "both";
+    const pending = (async () => {
+      const result = await runRewards(
+        { autoSignin: which === "both" || which === "signin", autoDraw: which === "both" || which === "draw" },
+        rewardsOpts(),
+        which === "both" ? "auto" : which,
+      );
+      const snapshot = await refreshRewards();
+      const error = result.error
+        ?? (result.signin === "failed" || result.draw === "failed" ? "operation-failed" : null);
+      const payload: RewardsResponse = {
+        ok: error === null,
+        ...(error ? { error } : {}),
+        rewards: snapshot,
+        action: which === "both" ? "both" : which,
+      };
+      json(res, error === null ? 200 : 200, payload);
+    })().finally(() => { rewardsBusy = null; });
+    rewardsBusy = pending;
+    await pending;
   };
 
   ctx.inject(["webServer"], (webCtx: HostContext) => {
@@ -536,6 +681,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       releases.push(server.register({ kind: "exact", path: STATUS_ROUTE, handler: statusHandler }));
       releases.push(server.register({ kind: "exact", path: SAVE_ROUTE, handler: saveHandler }));
       releases.push(server.register({ kind: "exact", path: CONNECT_ROUTE, handler: connectHandler }));
+      releases.push(server.register({ kind: "exact", path: REWARDS_ROUTE, handler: rewardsHandler }));
       webCtx.effect(() => () => {
         for (const release of releases) {
           try {
@@ -552,6 +698,8 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
 
   // 启动即尝试本机自动发现；失败时保留 last-good 缓存与手填回退。
   void sync();
+  // 启动即刷新签到/抽奖只读状态；开启自动开关时，每天首次加载自动执行一次（不阻塞启动）。
+  void refreshRewards().then(() => autoRunRewards());
 }
 
 export default { name, inject, apply };

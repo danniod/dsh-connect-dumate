@@ -8,9 +8,9 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  MAX_CACHED_MODELS, normaliseSettings, writeStoredSettings, patchStoredSettings,
+  MAX_CACHED_MODELS, normaliseAccountRefresh, normaliseSettings, writeStoredSettings, patchStoredSettings,
 } from "../src/settings-store";
-import { ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD } from "../src/contract";
+import { ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD } from "../src/contract";
 
 function temporarySettings(): string {
   return join(mkdtempSync(join(tmpdir(), "dumate-store-")), "settings.json");
@@ -22,13 +22,16 @@ const model = (id: string) => ({
 });
 
 describe("settings store", () => {
-  it("keeps only five closed fields and never persists a credential", () => {
+  it("keeps only eight closed fields and never persists a credential", () => {
     const normalised = normaliseSettings({
       baseUrl: "http://127.0.0.1:52125/api/",
       cachedModels: [model("a"), model("b")],
       cachedAt: 1730000000000,
       [ENABLED_MODEL_IDS_FIELD]: ["a"],
       [CONTEXT_BUDGETS_FIELD]: { a: 200000 },
+      [ACCOUNT_REFRESH_FIELD]: 30,
+      autoSignin: true,
+      autoDraw: false,
       inappKey: "SECRET_VALUE",
       unexpected: true,
     });
@@ -37,10 +40,29 @@ describe("settings store", () => {
     expect(normalised.cachedAt).toBe(1730000000000);
     expect(normalised[ENABLED_MODEL_IDS_FIELD]).toEqual(["a"]);
     expect(normalised[CONTEXT_BUDGETS_FIELD]).toEqual({ a: 200000 });
+    expect(normalised[ACCOUNT_REFRESH_FIELD]).toBe(30);
+    expect(normalised.autoSignin).toBe(true);
+    expect(normalised.autoDraw).toBe(false);
     expect(Object.keys(normalised).sort()).toEqual([
-      "baseUrl", "cachedAt", "cachedModels", CONTEXT_BUDGETS_FIELD, ENABLED_MODEL_IDS_FIELD,
+      "baseUrl", "cachedAt", "cachedModels", ACCOUNT_REFRESH_FIELD, CONTEXT_BUDGETS_FIELD, ENABLED_MODEL_IDS_FIELD,
+      "autoSignin", "autoDraw",
     ].sort());
     expect(JSON.stringify(normalised)).not.toContain("SECRET_VALUE");
+    expect(JSON.stringify(normalised)).not.toContain("cookie");
+  });
+
+  it("rejects non-boolean signin/draw switches", () => {
+    const normalised = normaliseSettings({ autoSignin: "true", autoDraw: 1 });
+    expect(normalised.autoSignin).toBeUndefined();
+    expect(normalised.autoDraw).toBeUndefined();
+  });
+
+  it("rejects out-of-range account refresh intervals", () => {
+    expect(normaliseAccountRefresh(12)).toBeUndefined();
+    expect(normaliseAccountRefresh(-1)).toBeUndefined();
+    expect(normaliseAccountRefresh("60")).toBeUndefined();
+    expect(normaliseAccountRefresh(0)).toBe(0);
+    expect(normaliseAccountRefresh(300)).toBe(300);
   });
 
   it("drops invalid or oversized cached catalogues", () => {

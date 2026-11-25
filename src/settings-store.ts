@@ -8,11 +8,20 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, type DumateModel } from "./contract";
+import {
+  ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
+  ACCOUNT_REFRESH_OPTIONS, AUTO_SIGNIN_FIELD, AUTO_DRAW_FIELD, type DumateModel,
+} from "./contract";
 import { normaliseContextBudgets } from "./context-budget";
 import { normaliseLoopbackBaseUrl } from "./connection";
 
 export const MAX_CACHED_MODELS = 200;
+
+/** 账号轮询间隔：只认下拉档位里的非负整数，其余一律拒绝。 */
+export function normaliseAccountRefresh(raw: unknown): number | undefined {
+  if (typeof raw !== "number" || !Number.isInteger(raw)) return undefined;
+  return (ACCOUNT_REFRESH_OPTIONS as readonly number[]).includes(raw) ? raw : undefined;
+}
 
 export interface StoredSettings {
   /** 缺省表示「尚未配置」，此时向宿主提供完整目录。 */
@@ -24,6 +33,17 @@ export interface StoredSettings {
   /** 上次成功读取的公开模型元数据，供宿主重启后首刻即可出现在模型切换列表。 */
   cachedModels?: readonly DumateModel[];
   cachedAt?: number;
+  /** 账号主动检测间隔（秒）；0 表示关闭，缺省按 60 秒处理。 */
+  accountRefreshSeconds?: number;
+  /** 自动每日签到开关（opt-in，缺省关闭）。 */
+  autoSignin?: boolean;
+  /** 自动每日抽奖开关（opt-in，缺省关闭）。 */
+  autoDraw?: boolean;
+}
+
+/** 布尔开关白名单解析：只认 true/false，其余一律忽略（保持缺省关闭）。 */
+export function normaliseBoolean(raw: unknown): boolean | undefined {
+  return typeof raw === "boolean" ? raw : undefined;
 }
 
 /** 缓存目录只要有一项 id/name 不合法就整体丢弃，防止整个 provider 被宿主判 INVALID_CATALOG；重复 id 只跳过。 */
@@ -43,7 +63,7 @@ function normaliseCachedModels(raw: unknown): readonly DumateModel[] | undefined
   return out.length > 0 ? out : undefined;
 }
 
-/** 闭合白名单：只认这五个字段且形态合法；其余字段一律不持久化。 */
+/** 闭合白名单：只认这八个字段且形态合法；其余字段一律不持久化。 */
 export function normaliseSettings(raw: unknown): StoredSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
   const record = raw as Record<string, unknown>;
@@ -62,6 +82,12 @@ export function normaliseSettings(raw: unknown): StoredSettings {
     const at = record["cachedAt"];
     if (typeof at === "number" && Number.isFinite(at) && at > 0) out.cachedAt = at;
   }
+  const refresh = normaliseAccountRefresh(record[ACCOUNT_REFRESH_FIELD]);
+  if (refresh !== undefined) out.accountRefreshSeconds = refresh;
+  const autoSignin = normaliseBoolean(record[AUTO_SIGNIN_FIELD]);
+  if (autoSignin !== undefined) out.autoSignin = autoSignin;
+  const autoDraw = normaliseBoolean(record[AUTO_DRAW_FIELD]);
+  if (autoDraw !== undefined) out.autoDraw = autoDraw;
   return out;
 }
 

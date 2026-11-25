@@ -17,10 +17,25 @@ export const CATALOG_ROUTE = "/api/dsh-connect-dumate/catalog";
 export const STATUS_ROUTE = "/api/dsh-connect-dumate/status";
 export const SAVE_ROUTE = "/api/dsh-connect-dumate/save";
 export const CONNECT_ROUTE = "/api/dsh-connect-dumate/connect";
+/** 每日签到/抽奖：手动触发（写 header 保护）与状态读取。 */
+export const REWARDS_ROUTE = "/api/dsh-connect-dumate/rewards";
 
 export const ENABLED_MODEL_IDS_FIELD = "enabledModelIds";
 export const CONTEXT_BUDGETS_FIELD = "contextBudgets";
+/** 账号主动检测（自动轮询）间隔，单位秒；0 表示关闭。 */
+export const ACCOUNT_REFRESH_FIELD = "accountRefreshSeconds";
+export const DEFAULT_ACCOUNT_REFRESH = 60;
+/** 下拉框允许的档位：0=关闭，其后为秒数。 */
+export const ACCOUNT_REFRESH_OPTIONS = [0, 15, 30, 60, 300] as const;
+
+/** 自动签到开关：读写都走闭合白名单，默认关闭（opt-in）。 */
+export const AUTO_SIGNIN_FIELD = "autoSignin";
+/** 自动抽奖开关：默认关闭（opt-in）；仅抽积分/虚拟卡，实物奖不自动领取。 */
+export const AUTO_DRAW_FIELD = "autoDraw";
 export const LOCALE_NAMESPACE = "settings.dumate";
+
+/** 设置页四个功能面板。 */
+export type SettingsPanel = "accounts" | "models" | "capabilities" | "diagnostics";
 
 export type ModalityStatus = "verified" | "pending";
 
@@ -84,6 +99,48 @@ export interface CardCopy {
   autoMode: string;
   manualMode: string;
   syncSource: string;
+  // --- 0.2.4 tab 化设置页 ---
+  tabAccounts: string;
+  tabModels: string;
+  tabCapabilities: string;
+  tabDiagnostics: string;
+  panelAria: string;
+  accountDetect: string;
+  accountDetecting: string;
+  accountName: string;
+  loginType: string;
+  lastLogin: string;
+  capabilityTitle: string;
+  capabilityHint: string;
+  refreshRateLabel: string;
+  refreshRateHint: string;
+  refreshRateOff: string;
+  diagnosticTitle: string;
+  diagnosticHint: string;
+  diagConnection: string;
+  diagSource: string;
+  diagModels: string;
+  diagEnabled: string;
+  diagStatus: string;
+  // --- 0.2.5 每日签到/抽奖 ---
+  rewardsTitle: string;
+  rewardsHint: string;
+  autoSigninLabel: string;
+  autoSigninHint: string;
+  autoDrawLabel: string;
+  autoDrawHint: string;
+  signinStatus: string;
+  drawStatusLabel: string;
+  signinDone: string;
+  signinPending: string;
+  drawDone: string;
+  drawPending: string;
+  drawRemaining: string;
+  physicalPrizeHint: string;
+  runNow: string;
+  running: string;
+  runResult: string;
+  rewardsNeedLogin: string;
 }
 
 /** 本机已登录 DuMate 账号的公开投影：身份恒为占位符，绝不携带 bceUserId / displayName / cookie。 */
@@ -130,4 +187,35 @@ export interface DumateCatalogResponse extends DumateCatalogSnapshot {
   credits?: DumateCreditsSnapshot;
   connection?: ConnectionSnapshot;
   source?: CatalogSource;
+}
+
+/** 签到/抽奖的公开状态（不含任何凭据、账号真实身份或 draw_record_id）。 */
+export interface RewardsSnapshot {
+  /** 本地日键 YYYY-MM-DD。 */
+  day: string;
+  /** 上游签到状态：今日是否已签（来自 loginBonusInfo.hasIssued）。 */
+  signedToday: boolean | null;
+  totalSigninTimes: number | null;
+  /** 今日是否已由本插件执行过签到/抽奖（本地幂等进度）。 */
+  signinDone: boolean;
+  drawDone: boolean;
+  /** 剩余抽奖次数（来自 draw/status.remaining_draws）。 */
+  remainingDraws: number | null;
+  /** 最近一次抽奖的奖品名（公开奖品名）。 */
+  lastPrize: string | null;
+  /** 中奖但需用户在 DuMate 客户端填手机号领取的实物奖提示。 */
+  physicalPrizeNotice: string | null;
+  autoSignin: boolean;
+  autoDraw: boolean;
+  /** 最近一次执行结果的可读类别（不含上游原文/凭据）。 */
+  lastError: string | null;
+}
+
+/** REWARDS_ROUTE 的响应。 */
+export interface RewardsResponse {
+  ok: boolean;
+  error?: string;
+  rewards: RewardsSnapshot;
+  /** 手动触发动作后的结果摘要（不回显任何凭据值）。 */
+  action?: "signin" | "draw" | "both" | null;
 }

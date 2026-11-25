@@ -62,9 +62,9 @@ describe("client presentation", () => {
     expect(typeof section.label).toBe("function");
   });
 
-  it("keeps all 37 copy keys aligned and non-empty between zh and en", () => {
+  it("keeps all 77 copy keys aligned and non-empty between zh and en", () => {
     const keys = Object.keys(zh);
-    expect(keys).toHaveLength(37);
+    expect(keys).toHaveLength(77);
     expect(keys.sort()).toEqual(Object.keys(en).sort());
     for (const key of [
       "columnContextBudget", "retrying",
@@ -72,6 +72,8 @@ describe("client presentation", () => {
       "connect", "connected", "configured", "unconfigured",
       "accountTitle", "loggedIn", "loggedOut", "creditsLabel", "creditsStale",
       "throttled", "autoSync", "autoMode", "manualMode", "syncSource",
+      "tabAccounts", "tabModels", "tabCapabilities", "tabDiagnostics",
+      "rewardsTitle", "autoSigninLabel", "autoDrawLabel", "runNow", "rewardsNeedLogin",
     ]) {
       expect(Object.keys(zh)).toContain(key);
     }
