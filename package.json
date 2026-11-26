@@ -1,16 +1,21 @@
 {
   "name": "dsh-connect-dumate",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "displayName": "DSH Connect DuMate",
-  "description": "Connect DeepSeek Harness (DSH) to a locally installed DuMate (Baidu Dazi) desktop app",
+  "description": "Connect DeepSeek Harness (DSH) to DuMate (Baidu Dazi) cloud models through a managed account pool",
   "license": "MIT",
   "author": "dannio",
   "type": "module",
-  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "exports": {
-    ".": { "types": "./lib/index.d.ts", "default": "./lib/index.js" },
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
@@ -32,9 +37,16 @@
     "check": "npm run typecheck && npm run test"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
-      "inject": ["@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-slots", "@deepseek-ai/dsh-client-ui-settings-plugins", "@deepseek-ai/dsh-client-locale"],
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings-plugins",
+        "@deepseek-ai/dsh-client-locale"
+      ],
       "platform": "web"
     }
   },
@@ -48,7 +60,9 @@
     "react": "^18.2.0"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-host-webserver": { "optional": true }
+    "@deepseek-ai/dsh-host-webserver": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.1.0",
@@ -57,11 +71,14 @@
     "@deepseek-ai/dsh-llm-pi-ai": "0.2.2-rc.1",
     "@deepseek-ai/schemastery": "3.19.0",
     "@earendil-works/pi-ai": "1.5.1",
-    "react": "18.3.1",
-    "@types/react": "18.3.31",
     "@types/node": "22.20.0",
-    "typescript": "5.9.3",
+    "@types/react": "18.3.31",
+    "react": "18.3.1",
     "tsdown": "0.22.2",
+    "typescript": "5.9.3",
     "vitest": "4.1.8"
+  },
+  "dependencies": {
+    "playwright-core": "^1.65.1"
   }
 }

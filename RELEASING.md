@@ -1,7 +1,6 @@
 # 发布流程（RELEASING）
 
-> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、13 个测试文件（89 个用例）与 `lib/` 产物；
-> `0.1.0` 已在本机 DSH Desktop 宿主装机验证（HMR 激活、`status` 200），但暴露「无配置页 / 模型列表为空」两症状；`0.1.1` 修复这两处，`0.2.0` 改为启动即自动同步本机已登录 DuMate 的账号状态、实时积分与运行时模型目录，`0.2.1` 补齐思考/输出分离与工具调用协议，`0.2.2` 把缺配置 / 传输失败 / 上游 HTTP 错误以标准 `finish error` / `aborted` 上报而不伪装成助手正文。**修复版均仅打包到工程目录由用户自行安装**，打标签、推送与 `0.1.1` / `0.2.0` / `0.2.1` / `0.2.2` / `0.2.3` 真实宿主复测仍待执行。
+> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、14 个测试文件（97 个用例）与 `lib/` 产物；`0.3.0` 为云端账号池单模式（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），由 typecheck、97 个离线单测与 tsdown 构建覆盖，**真实宿主复测仍待执行**。历史版本（`0.1.0`–`0.2.5`）为本机桌面端自动同步 / Web 直连 / 独立网关时代，已随 `0.3.0` 删除。
 > 下列步骤在每次发版时由维护者逐项执行，任一阻断项未过即不得发版。
 
 ## 0. 发布前总则
@@ -18,16 +17,16 @@
 
 1. **`THIRD_PARTY_NOTICES.md`**
    - 8 个参考项目齐全：概念溯源链 5 项 `dsh-dumate-connect`、`dumate2api`、`dsh-connect-trae`、`dsh-subagent-default-model`、`dsh-codex-connect`；实现参照 3 项 `corrinehu/dsh-workbuddy-connect`、`dingminhua/dsh-connect-workbuddy`、`dsh-connect-doubao`。
+   - `dumate2api` 行须写明 `0.3.0` 新增借鉴 `src/login-browser.js`（浏览器登录抓 Cookie）与 `src/accounts.js`（明文 Cookie 落盘 mode 0600、bduss_tail 去重、toPublic 抹 cookie），并保留 `src/web-pool.js` 换票口径。
    - 每个项目的许可证标识与版权归属与上游 `LICENSE` 一致；未核实链接明确标「未核实」，**不得编造 URL**。
    - 第三节 Apache-2.0 第 4 条四项说明完整：保留声明 / NOTICE 说明 / 声明未修改 / 专利与商标不减损；`dsh-codex-connect` 仍是唯一非 MIT 项。
-   - 若本版新增参考项目、改动许可证、或直接引入上游源码，本文件必须先于代码更新。
 2. **`README.md` 与 `README.en.md`**
    - 致谢按「连接内核的参照」与「插件外观与结构的基准」两类如实标注，并同样列出 3 项实现参照；英文版（`Reference for the connection core` / `Baseline for the plugin appearance and structure`）**同等完整**，不得只改一种语言。
    - 间接转引的 Apache-2.0 项在「说明 / Note」中单独说明，不混入两类的 MIT 清单。
-   - 未实现的能力（多模态核实、图片、自动续跑、账号池、DSML、CLI 等）一律标「规划中／未实现 / PLANNED / NOT IMPLEMENTED」，不得把设计目标写成现状；本机自动发现已在 `0.2.0` 实现，思考/输出分离与工具调用已在 `0.2.1` 实现，错误以标准 error finish 上报已在 `0.2.2` 实现，聊天流整体超时移除、长思考不被 8 秒定时器中断已在 `0.2.3` 实现，但 `0.1.1` / `0.2.0` / `0.2.1` / `0.2.2` / `0.2.3` 修复版「尚未在真实宿主复测」按同等口径如实标注。
+   - 未实现的能力（多模态核实、图片输入、自动续跑、DSML、CLI、多模型目录）一律标「规划中／未实现 / PLANNED / NOT IMPLEMENTED」；云端账号池、浏览器登录、手动/自动调度已在 `0.3.0` 实现，不得写成规划中；`0.3.0` 真实宿主复测未完成，按同等口径如实标注。
 3. **`docs/DESIGN.md` §5.3**
    - `src/`、`tests/`、`scripts/`、`tsdown.config.ts`、`vitest.config.ts`、`cordis.patch.yml` 每个文件都有三字段头：「参考了谁 / 参考了什么 / 改动了什么」；原创文件写明「无第三方参考实现」。JSON 配置因格式不支持注释，由 §5.3 归属表统一登记。
-   - 归属表状态与磁盘一致；不得把「规划中／未实现」误用于已存在的文件。
+   - 归属表状态与磁盘一致；已删除文件（local-discovery / console-credentials / console-upstream / rewards-state / rewards-service 及对应测试）不得再登记为存在。
    - 实测数据中的 `uin` 与昵称保持脱敏（`<uin>` / `<nickname>`）。
 4. **`LICENSE`**
    - MIT 全文与 `Copyright (c) 2026 dannio` 未被改动；版权归属变更需先取得权利人确认并同步全部文档。
@@ -35,30 +34,30 @@
    - `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md`。
    - 用 `npm pack --dry-run --json` 实测四份合规文档、`docs/DESIGN.md`、`cordis.patch.yml` 与 `lib/` 确实进入 tarball，且不含凭据、探针输出或源码；漏列即阻断。
 6. **交叉核对**
-    - 搜索是否存在未登记的参考项目名、过期链接、旧版权行、残留 `uin` / 昵称、以及「5 项」「尚无 package.json」「无任何第三方依赖」「6 个测试文件 / 34 个用例」「8 个测试文件 / 48 个用例」「7 列完整字段卡片」「三条路由」「两字段白名单」「19 个文案键」等过期口径。
+   - 搜索是否存在未登记的参考项目名、过期链接、旧版权行、残留 `uin` / 昵称、以及「5 项」「尚无 package.json」「无任何第三方依赖」「6 个测试文件 / 34 个用例」「8 个测试文件 / 48 个用例」「7 列完整字段卡片」「三条路由」「两字段白名单」「19 个文案键」「本机桌面端自动同步」「独立网关」「Web 直连」「自动签到 / 抽奖」等过期口径。
    - 确认源文件头引用的每个项目都在 `THIRD_PARTY_NOTICES.md` §2 与双语致谢中登记。
 
 核对证据写入发布记录（PR 描述或 tag 说明）：本清单 1–6 的逐项结论 + 执行的命令输出摘要。
 
-## 2. 版本与变更（`0.2.3` 已更新）
+## 2. 版本与变更（`0.3.0` 已更新）
 
-- 按语义化版本更新 `package.json` 的 `version`（当前 `0.2.3`）。
+- 按语义化版本更新 `package.json` 的 `version`（当前 `0.3.0`）。
 - 变更记录写明「溯源与致谢规范」是否被触及；本仓库当前**无 `CHANGELOG.md`**，如需引入则先创建。
-- 确认无未提交改动：`git status --porcelain` 为空。
+- 确认无未提交改动：`git status --porcelain` 为空（发版提交后）。
 
 ## 3. 构建与测试（本地已通过；发版时重跑）
 
-- 本仓库**无 lockfile**，使用 `npm install`（不要 `--frozen-lockfile`）→ `npm run typecheck` → `npm test` → `npm run build`。
-- 实测基线：`tsc -p tsconfig.json` 与 `tsc --noUnusedLocals --noUnusedParameters` 通过；`vitest run` 13 个测试文件 / 89 个用例全通过（含上下文预算规则、404/503 退避状态机、独立行 id 与预算持久化、客户端运行时 inject、连接表单凭据隔离、缓存目录首刻可见与 last-good，以及本机自动发现的轮转日志扫描 / Key 逐个回环验活 / 账号公开投影 / 实时积分 / 运行时目录解析与 `/provider` 回退、真实 `LlmRuntime` 接缝（tools 到达 adapter 与 SDK 消息构造器）、SDK `BlockAssembler` 组装的思考/输出分离 / tools 往返 / 分片 tool_calls / usage / finish / abort）；`tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`。
+- 仓库由 pnpm 管理，`pnpm-lock.yaml` 已跟踪：`pnpm install --frozen-lockfile` → `npm run typecheck` → `npm test` → `npm run build`。
+- 实测基线：`tsc -p tsconfig.json` 通过；`vitest run` 14 个测试文件 / 97 个用例全通过（含账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议——SDK `BlockAssembler` 组装的思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、上游错误载荷透传，以及真实 `LlmRuntime` 接缝、404/503 退避状态机、客户端运行时 inject、缓存目录首刻可见、探针静态契约）；`tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`。
 - 4 个只读探针的静态契约由 `tests/probes.test.ts` 复核：只发 GET、不打印 token、不刷新凭据、不写盘、输出脱敏。
 - 确认构建产物 `lib/` 被 `.gitignore` 忽略但被 `files` 白名单收录。
 
-## 4. 随包清单复核（本轮已实测；发版时重跑）
+## 4. 随包清单复核（发版时实测）
 
-- `npm pack --dry-run --json` 列出全部文件；实测 `entryCount=11`（本文件随包，`size` / `unpackedSize` 每次发版都变化，以当次输出为准）。
-- 条目：`LICENSE`、`README.md`、`README.en.md`、`RELEASING.md`、`THIRD_PARTY_NOTICES.md`、`cordis.patch.yml`、`docs/DESIGN.md`、`lib/client.js`、`lib/index.d.ts`、`lib/index.js`、`package.json`。
+- `npm pack --dry-run --json` 列出全部文件；`entryCount` 以当次输出为准（`size` / `unpackedSize` 每次发版都变化）。
+- 条目至少含：`LICENSE`、`README.md`、`README.en.md`、`RELEASING.md`、`THIRD_PARTY_NOTICES.md`、`cordis.patch.yml`、`docs/DESIGN.md`、`lib/client.js`、`lib/index.d.ts`、`lib/index.js`、`package.json`。
 - 复核 tarball 内的 `LICENSE` 与 `THIRD_PARTY_NOTICES.md` 内容与仓库一致；不得包含凭据、`.env`、日志、探针输出或本地实测原始数据。
-- 本轮产物：`npm pack` 生成工程目录内的 `dsh-connect-dumate-0.2.3.tgz`；按用户要求**不写入宿主 / profile 目录**，由用户自行安装。
+- 产物：`npm pack` 生成工程目录内的 `dsh-connect-dumate-0.3.0.tgz`；按用户要求**不写入宿主 / profile 目录**，由用户自行安装。
 
 ## 5. 打标签与发布（规划中／未实现）
 
@@ -66,14 +65,14 @@
 - 按仓库约定的渠道发布；发布说明附第 1 节核对结论。
 - `npm` 发布凭证本仓库未提供，不由本规程假定。
 
-## 6. 发布后复核（`0.2.3` 待用户安装后执行）
+## 6. 发布后复核（`0.3.0` 待用户安装后执行）
 
 - 下载/安装实际产物，确认四份合规文档随包可读。
-- 在真实 DSH 宿主的模型选择器与模型管理卡片上做一次只读冒烟检查 —— `0.1.0` 已完成装机冒烟（`status` 200）但暴露两症状；用户自行安装 `0.2.3` 后需复核「设置页出现 + 启动即自动同步（登录状态 / 实时积分 / 模型切换列表出现 DuMate 分组）+ 重启 DuMate 后点自动同步可恢复 Key 轮换 + 用一次带工具的会话确认思考与正文分开、工具调用可完成 + 触发一次上游错误（如 429）确认以错误提示而非助手对话呈现 + 用一次长思考会话确认不再出现 8 秒后 `This operation was aborted`」，这是当前最大的未核实边界；不得用真实凭据产生非必要请求，也不发起真实 chat completion。
+- 在真实 DSH 宿主的模型选择器与模型管理卡片上做一次冒烟检查：模型页出现 DuMate，点击「更多设置」打开账号池弹窗；点「添加账号」能在浏览器弹窗完成百度账号登录并自动入池、仅显示昵称；选择手动/自动调度与活跃账号并保存；模型选择器出现 DuMate 分组与已启用模型；用一次带工具的会话确认思考与正文分开、工具调用可完成；触发一次 token 失效/上游错误确认以错误提示而非助手对话呈现。**这是当前最大的未核实边界**；不得用真实凭据产生非必要请求，冒烟只做一次最小流式调用。
 - 若发现溯源遗漏，先补 `THIRD_PARTY_NOTICES.md` 与双语 README，再发修订版，不静默修补已发布的包。
 
 ## 7. 探针与凭据安全（每次发布都适用）
 
 - 探针仅用于取证，不进入运行时依赖，也不进入 tarball；发布物中若包含 `scripts/`，复核其仍为只读。
-- 不提交任何 `uin`、昵称、token、`X-Dumate-Inapp-Key` 或凭据文件；`.gitignore` 的忽略规则保持有效。
+- 不提交任何 `uin`、昵称、token、Cookie、`X-Dumate-Inapp-Key` 或凭据文件；`.gitignore` 的忽略规则保持有效。
 - `node_modules` 忽略规则不带尾部斜杠，以便同时覆盖目录与临时符号链接。

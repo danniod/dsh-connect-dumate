@@ -100,12 +100,12 @@ export const LOCAL_MODEL_EXCLUDE = /embed|rerank|ocr|mock|routing|validate|ppt|m
 export const LOCAL_MODEL_LIMIT = 200;
 
 /** /provider 的精简条目没有 modalities 字段；回退解析时只看输出上限与用途过滤，不猜测多模态。 */
-function modelFromLocalEntry(key: string, raw: unknown, allowMissingModalities: boolean): DumateModel | null {
+function modelFromLocalEntry(key: string, raw: unknown, allowMissingModalities: boolean, quota = false): DumateModel | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   const id = typeof rec.id === "string" && rec.id.length > 0 ? rec.id : key;
   if (typeof id !== "string" || id.length === 0) return null;
-  if (LOCAL_MODEL_EXCLUDE.test(key) || LOCAL_MODEL_EXCLUDE.test(id)) return null;
+  if (!quota && (LOCAL_MODEL_EXCLUDE.test(key) || LOCAL_MODEL_EXCLUDE.test(id))) return null;
   const limit = rec.limit && typeof rec.limit === "object" && !Array.isArray(rec.limit)
     ? rec.limit as Record<string, unknown> : {};
   const output = limit.output;
@@ -132,6 +132,17 @@ function modelFromLocalEntry(key: string, raw: unknown, allowMissingModalities: 
     multimodalFlag: outputModalities.length === 0 ? null : inputModalities.includes("image"),
     rawFieldKeys: Object.keys(rec),
   };
+}
+
+export function parsePersonalQuotaModels(payload: unknown): readonly DumateModel[] | undefined {
+  const entries = (payload as { provider?: { QianfanPersonalQuota?: { models?: unknown } } } | null)?.provider?.QianfanPersonalQuota?.models;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) return undefined;
+  const models = new Map<string, DumateModel>();
+  for (const [key, raw] of Object.entries(entries)) {
+    const model = modelFromLocalEntry(key, raw, false, true);
+    if (model && !models.has(model.id)) models.set(model.id, { ...model, rawFieldKeys: [] });
+  }
+  return [...models.values()];
 }
 
 function collectLocalModels(payload: unknown, allowMissingModalities: boolean): readonly DumateModel[] {

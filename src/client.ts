@@ -1,6 +1,6 @@
 /**
  * 参考了谁：dingminhua/dsh-connect-workbuddy（MIT, Copyright (c) 2026 LaoDing）；dingminhua/dsh-connect-trae（MIT, Copyright (c) 2026 LaoDing）——插件外观与结构的基准
- * 参考了什么：client 入口的 locale.register / locale.bind / slots.inject / settings.section 四段装配，以及 configForms 的 settingsScope 注入
+ * 参考了什么：client 入口的 locale.register / locale.bind / slots.inject / 模型页入口四段装配，以及 configForms 的 settingsScope 注入
  * 改动了什么：只保留模型管理卡片所需的最小装配；文案改为精简模型行与本地 DSH 上下文预算的中英双语键；
  *             inject 只声明浏览器运行时服务名 slots / locale（不是 npm 包名），否则整个 client 模块会一直 pending、设置页不注册；
  *             keyed 插槽的行 id 一律取独立的 CORDIS_ROW_ID（row key 按宿主约定写成 id#id），不复用其它插件条目；
@@ -9,6 +9,7 @@
 import { LOCALE_NAMESPACE, CORDIS_ROW_ID } from "./contract";
 import type { CardCopy } from "./contract";
 import { DumateModelCard } from "./model-card";
+import { DumateModelEntry } from "./model-entry";
 import { zh, en } from "./locale";
 
 interface MinimalContext {
@@ -54,9 +55,9 @@ export function apply(ctx: MinimalContext): void {
     };
     registerCard("plugins.bundle.config", CORDIS_ROW_ID);
     registerCard("plugins.row.config", CORDIS_ROW_ID + "#" + CORDIS_ROW_ID);
-    ctx.slots.inject("settings.section", () => ctx.slots.register(
-      { name: "settings.section", id: CORDIS_ROW_ID, order: 40, label: () => t("navLabel"), inject: injectProps },
-      DumateModelCard,
+    ctx.slots.inject("settings.models.footer", () => ctx.slots.register(
+      { name: "settings.models.footer", id: CORDIS_ROW_ID, order: 40, inject: injectProps },
+      DumateModelEntry,
     ));
   } catch (error) {
     console.error("dsh-connect-dumate: client presentation failed", error);

@@ -22,7 +22,7 @@
 | 项目 | 仓库 | 参考内容 | 许可证 |
 | --- | --- | --- | --- |
 | `dsh-dumate-connect` | 仓库未公开／链接未核实（实测 GitHub 上 `corrinehu/dsh-dumate-connect` 返回 404，故不引用未核实 URL） | DuMate 桌面端接入 DSH 的连接内核、provider 注册与本机凭据思路；经此项目转引 `dsh-codex-connect` 的结构 | MIT，Copyright (c) Corrine Hu |
-| `dumate2api` | https://github.com/wearetheone777/dumate2api | DuMate 后端到 OpenAI / Anthropic / Google 三协议网关的端点形态、无 GUI 拉起后端、自带网页管理端 | MIT，Copyright (c) 2026 dumate2api contributors |
+| `dumate2api` | https://github.com/wearetheone777/dumate2api | DuMate 后端到三协议网关的端点形态；`db5c434` 的 `src/web-pool.js`（token/get 换票、提前 5 分钟刷新、401 清缓存、双域容灾）；`0.3.0` 新增借鉴 `src/login-browser.js`（浏览器登录弹窗抓 BDUSS+会话 Cookie）与 `src/accounts.js`（明文 Cookie 落盘 mode 0600、bduss_tail 去重、toPublic 抹 cookie）；本项目独立实现，不打包其源码 | MIT，Copyright (c) 2026 dumate2api contributors |
 
 ### 插件外观与结构
 
@@ -75,10 +75,11 @@
 
 - 参考项目的设计事实只用于说明「为什么这样实现」，不构成运行时依赖、API 兼容承诺或背书。
 - 源文件头按 `docs/DESIGN.md` §5.3 的三字段规范标注「参考了谁 / 参考了什么 / 改动了什么」；
-   原创文件也要显式写明「无第三方参考实现」。本轮的 14 个 `src/` 文件、13 个 `tests/` 文件、两个构建配置、
-   `cordis.patch.yml` 与 4 个只读探针均已带三字段头；`0.1.1` 新增的 `src/connection.ts`、
-   `tests/connection.test.ts`、`tests/settings-store.test.ts`，以及 `0.2.0` 新增的 `src/local-discovery.ts`、
-   `tests/local-discovery.test.ts` 以及本轮新增的 `tests/provider-protocol.test.ts`、`tests/runtime-integration.test.ts` 亦已在 `docs/DESIGN.md` §5.3 登记。
+   原创文件也要显式写明「无第三方参考实现」。当前的 16 个 `src/` 文件、14 个 `tests/` 文件、两个构建配置、
+   `cordis.patch.yml` 与 4 个只读探针均已带三字段头；`0.3.0` 新增的 `src/login-service.ts`、`src/web-session.ts`
+   以及本轮重写的 `tests/index.test.ts`、`tests/provider.test.ts`、`tests/provider-protocol.test.ts`、
+   `tests/runtime-integration.test.ts`、`tests/model-card.test.ts`、`tests/settings-store.test.ts`、
+   `tests/client.test.ts` 亦已在 `docs/DESIGN.md` §5.3 登记。
 - 任何新增参考项目、改动许可证、或把上游源码引入本仓库，都必须先更新本文件，再修改代码。
 
 ## 五、随包分发
@@ -92,4 +93,4 @@
 
 当前 `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、
 `THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md`；
-`npm pack --dry-run --json` 实测 11 个条目随包（`size` / `unpackedSize` 随文档体积变化，以当次输出为准）。漏列四份合规文档即视为发布阻断项。
+`npm pack --dry-run --json` 实测条目随包（`entryCount` / `size` / `unpackedSize` 随每次发版变化，以当次输出为准）。漏列四份合规文档即视为发布阻断项。

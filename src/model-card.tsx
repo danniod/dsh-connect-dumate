@@ -2,21 +2,18 @@
  * 参考了谁：dingminhua/dsh-connect-workbuddy（MIT, Copyright (c) 2026 LaoDing）——插件外观与结构的基准；dingminhua/dsh-connect-trae（MIT, Copyright (c) 2026 LaoDing）——表现形式参照
  * 参考了什么：设置页按「账号/模型/能力/诊断」分区的 tab 结构、settingsScope 的 getSnapshot / subscribe 用法，
  *             逐模型 contextBudget 的下拉选择、以及把 404/503 解释为「宿主尚无此路由」并指数退避重试的节奏
- * 改动了什么：0.2.4 起把单页卡片拆成四个 tab（账号/模型/能力/诊断），沿用 role=tablist / role=tabpanel；
- *             账号 tab 主动检测（立即检测 + 按能力页频率轮询）并展示占位账号名、登录方式、积分；
- *             模型 tab 用设置页勾选启用的模型，上下文预算从 radio 改为下拉框；
- *             能力 tab 提供账号刷新频率下拉（关闭/15/30/60/300 秒），随显式保存一起落盘；
- *             诊断 tab 只读展示公开连接/来源/模型数/状态，绝不含凭据或真实账号身份；
- *             连接表单 Key 仍用非受控 ref 读取、提交后立即清空、绝不进入组件状态或回显。
+ * 改动了什么：0.3.0起删除本机/独立网关/签到抽奖面板，账号 tab 改为云端账号池：列出已登录用户（公开投影）、
+ *             「添加账号」走内置浏览器登录流程、手动选号/自动轮询调度配置；
+ *             模型 tab 保留启用与上下文预算；能力 tab 保留刷新频率；诊断 tab 只读展示云端连接与公开状态。
  */
 import React from "react";
 import {
-  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, REWARDS_ROUTE, DUMATE_PROVIDER,
+  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, DUMATE_PROVIDER,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
-  ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, AUTO_SIGNIN_FIELD, AUTO_DRAW_FIELD,
+  ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
+  SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
   type CardCopy, type DumateCatalogSnapshot, type SettingsPanel,
-  type DumateAccountSnapshot, type DumateCreditsSnapshot, type ConnectionSnapshot,
-  type RewardsSnapshot, type RewardsResponse,
+  type CloudAccountPublic, type CloudLoginState, type CloudConnectionSnapshot, type ScheduleMode,
 } from "./contract";
 import {
   DEFAULT_CONTEXT_BUDGET, budgetOptions, selectedBudget, normaliseContextBudgets,
@@ -34,8 +31,6 @@ export interface CardInjected {
     subscribe(listener: () => void): () => void;
   };
 }
-
-interface PublicIdentity { uin: string; nickname: string }
 
 function fieldOf(value: unknown, key: string): unknown {
   if (!value || typeof value !== "object") return undefined;
@@ -62,12 +57,26 @@ function refreshOf(value: unknown): number {
     ? raw : DEFAULT_ACCOUNT_REFRESH;
 }
 
-function formatTokens(value: number): string {
-  return value % 1000 === 0 ? String(value / 1000) + "K" : String(value);
+function accountsOf(value: unknown): CloudAccountPublic[] {
+  const raw = fieldOf(value, ACCOUNTS_FIELD);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((entry): entry is CloudAccountPublic =>
+    entry !== null && typeof entry === "object" && !Array.isArray(entry)
+    && typeof (entry as Record<string, unknown>)["id"] === "string");
 }
 
-function creditLabel(value: number | null): string {
-  return value === null ? "—" : "x" + String(value);
+function scheduleOf(value: unknown): ScheduleMode {
+  const raw = fieldOf(value, SCHEDULE_MODE_FIELD);
+  return raw === "auto" ? "auto" : "manual";
+}
+
+function activeIdOf(value: unknown): string {
+  const raw = fieldOf(value, ACTIVE_ACCOUNT_ID_FIELD);
+  return typeof raw === "string" ? raw : "";
+}
+
+function formatTokens(value: number): string {
+  return value % 1000 === 0 ? String(value / 1000) + "K" : String(value);
 }
 
 function formatTime(value: number | null): string {
@@ -117,40 +126,22 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const [retrying, setRetrying] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [detecting, setDetecting] = React.useState(false);
-  const [baseUrl, setBaseUrl] = React.useState("");
   const [configured, setConfigured] = React.useState(false);
-  const [connecting, setConnecting] = React.useState(false);
-  const [connectStatus, setConnectStatus] = React.useState<string | null>(null);
-  const [autoBusy, setAutoBusy] = React.useState(false);
-  const [account, setAccount] = React.useState<DumateAccountSnapshot | null>(null);
-  const [credits, setCredits] = React.useState<DumateCreditsSnapshot | null>(null);
-  const [identity, setIdentity] = React.useState<PublicIdentity | null>(null);
-  const [connection, setConnection] = React.useState<ConnectionSnapshot | null>(null);
-  const [source, setSource] = React.useState<string | null>(null);
+  const [accounts, setAccounts] = React.useState<CloudAccountPublic[]>([]);
+  const [connection, setConnection] = React.useState<CloudConnectionSnapshot | null>(null);
+  const [login, setLogin] = React.useState<CloudLoginState | null>(null);
+  const [loginBusy, setLoginBusy] = React.useState(false);
   const [accountRefresh, setAccountRefresh] = React.useState<number>(DEFAULT_ACCOUNT_REFRESH);
   const [savedRefresh, setSavedRefresh] = React.useState<number>(DEFAULT_ACCOUNT_REFRESH);
-  const [autoSignin, setAutoSignin] = React.useState<boolean>(false);
-  const [autoDraw, setAutoDraw] = React.useState<boolean>(false);
-  const [rewards, setRewards] = React.useState<RewardsSnapshot | null>(null);
-  const [rewardsBusy, setRewardsBusy] = React.useState(false);
-  const [rewardsNotice, setRewardsNotice] = React.useState<string | null>(null);
-  const keyRef = React.useRef<HTMLInputElement>(null);
+  const [scheduleMode, setScheduleMode] = React.useState<ScheduleMode>("manual");
+  const [savedSchedule, setSavedSchedule] = React.useState<ScheduleMode>("manual");
+  const [activeAccountId, setActiveAccountId] = React.useState<string>("");
+  const [connectNotice, setConnectNotice] = React.useState<string | null>(null);
   const retryDelay = React.useRef(STATUS_RETRY_BASE_MS);
   const retryTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const disposed = React.useRef(false);
   const loadRef = React.useRef<() => Promise<void>>(async () => {});
   const detectRef = React.useRef<() => Promise<void>>(async () => {});
-
-  React.useEffect(() => {
-    const scope = props.settingsScope;
-    if (!scope) return;
-    const sync = () => setState((previous) =>
-      previous.dirty
-        ? previous
-        : initialCardState(enabledIdsOf(scope.getSnapshot().value), previous.savedBudgets));
-    sync();
-    return scope.subscribe(sync);
-  }, [props.settingsScope]);
 
   React.useEffect(() => () => {
     disposed.current = true;
@@ -171,25 +162,25 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const applyStatus = React.useCallback((status: Record<string, unknown>, ids: readonly string[]) => {
     const savedIds = enabledIdsOf(status);
     const savedBudgets = budgetsOf(status);
-    setBaseUrl(typeof status["baseUrl"] === "string" ? status["baseUrl"] as string : "");
+    const nextConnection = asSnapshot<CloudConnectionSnapshot>(status["connection"]);
+    const nextAccounts = accountsOf(status);
+    const nextLogin = asSnapshot<CloudLoginState>(status["login"]);
+    const nextSchedule = scheduleOf(status);
+    const nextActive = activeIdOf(status);
     setConfigured(status["configured"] === true);
-    setAccount(asSnapshot<DumateAccountSnapshot>(status["account"]));
-    setCredits(asSnapshot<DumateCreditsSnapshot>(status["credits"]));
-    setIdentity(asSnapshot<PublicIdentity>(status["identity"]));
-    setConnection(asSnapshot<ConnectionSnapshot>(status["connection"]));
-    setSource(typeof status["source"] === "string" ? status["source"] as string : null);
-    const statusAutoSignin = status[AUTO_SIGNIN_FIELD] === true;
-    const statusAutoDraw = status[AUTO_DRAW_FIELD] === true;
-    setAutoSignin(statusAutoSignin);
-    setAutoDraw(statusAutoDraw);
-    setRewards(asSnapshot<RewardsSnapshot>(status["rewards"]));
+    setConnection(nextConnection);
+    setAccounts(nextAccounts);
+    setLogin(nextLogin);
+    setScheduleMode((currentDraft) => currentDraft === savedSchedule ? nextSchedule : currentDraft);
+    setSavedSchedule(nextSchedule);
+    setActiveAccountId(nextActive);
     // 频率未在编辑中时才用已保存值刷新，避免轮询覆盖草稿。
     setAccountRefresh((currentDraft) => currentDraft === savedRefresh ? refreshOf(status) : currentDraft);
     setSavedRefresh(refreshOf(status));
     setState((previous) => refreshCard(
       previous.dirty ? previous : initialCardState(savedIds, savedBudgets), ids,
     ));
-  }, [savedRefresh]);
+  }, [savedRefresh, savedSchedule]);
 
   const load = React.useCallback(async () => {
     setBusy(true);
@@ -226,8 +217,8 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     }
   }, [t, scheduleRetry, applyStatus]);
 
-  /** 立即检测：只重新拉取公开账号/积分状态，不动模型草稿。 */
-  const detectAccount = React.useCallback(async () => {
+  /** 立即刷新：只重新拉取账号池/登录等公开状态，不动模型草稿。 */
+  const refreshAccounts = React.useCallback(async () => {
     setDetecting(true);
     try {
       const response = await fetch(STATUS_ROUTE, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
@@ -242,10 +233,10 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   }, [t, applyStatus, catalog, state.saved]);
 
   React.useEffect(() => { loadRef.current = load; }, [load]);
-  React.useEffect(() => { detectRef.current = detectAccount; }, [detectAccount]);
+  React.useEffect(() => { detectRef.current = refreshAccounts; }, [refreshAccounts]);
   React.useEffect(() => { void load(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, []);
 
-  /** 能力页频率 > 0 时按间隔主动检测账号；0（关闭）时不轮询，仍可手动立即检测。 */
+  /** 能力页频率 > 0 时按间隔刷新账号池；0（关闭）时不轮询，仍可手动刷新。 */
   React.useEffect(() => {
     if (accountRefresh <= 0) return;
     const handle = setInterval(() => { void detectRef.current(); }, accountRefresh * 1000);
@@ -253,11 +244,8 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   }, [accountRefresh]);
 
   const refreshDirty = accountRefresh !== savedRefresh;
-  // 开关的草稿状态以 rewards 快照里的已保存值为基准；快照未到时以当前值为基准（不算脏）。
-  const savedAutoSignin = rewards?.autoSignin ?? autoSignin;
-  const savedAutoDraw = rewards?.autoDraw ?? autoDraw;
-  const rewardsDirty = autoSignin !== savedAutoSignin || autoDraw !== savedAutoDraw;
-  const allDirty = state.dirty || refreshDirty || rewardsDirty;
+  const scheduleDirty = scheduleMode !== savedSchedule;
+  const allDirty = state.dirty || refreshDirty || scheduleDirty;
 
   /**
    * 保存：SAVE_ROUTE 是插件自有、权威的落盘写入；响应回读的 value 是提交凭据。
@@ -275,8 +263,6 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
           [ENABLED_MODEL_IDS_FIELD]: [...next.saved],
           [CONTEXT_BUDGETS_FIELD]: { ...next.budgets },
           [ACCOUNT_REFRESH_FIELD]: accountRefresh,
-          [AUTO_SIGNIN_FIELD]: autoSignin,
-          [AUTO_DRAW_FIELD]: autoDraw,
         }),
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
@@ -285,121 +271,232 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
       const committed = enabledIdsOf(detail.value);
       const committedBudgets = budgetsOf(detail.value);
       const committedRefresh = refreshOf(detail.value);
-      const committedSignin = fieldOf(detail.value, AUTO_SIGNIN_FIELD) === true;
-      const committedDraw = fieldOf(detail.value, AUTO_DRAW_FIELD) === true;
       if (committed.length !== next.saved.length
         || committed.some((id, i) => id !== next.saved[i])
         || !sameBudgets(committedBudgets, next.budgets)
-        || committedRefresh !== accountRefresh
-        || committedSignin !== autoSignin || committedDraw !== autoDraw) {
+        || committedRefresh !== accountRefresh) {
         throw new Error("read-back mismatch");
       }
       setState(next);
       setSavedRefresh(committedRefresh);
-      setRewards((p) => p ? { ...p, autoSignin: committedSignin, autoDraw: committedDraw } : p);
     } catch {
       setError(t("error"));
     } finally {
       setBusy(false);
     }
-  }, [state, accountRefresh, autoSignin, autoDraw, t]);
+  }, [state, accountRefresh, t]);
 
-  /** 连接：Key 仅从非受控 input 读取，提交后无论成败都清空，绝不进入组件状态或回显。 */
-  const connect = React.useCallback(async () => {
-    const key = keyRef.current?.value ?? "";
-    setConnecting(true);
-    setConnectStatus(null);
+  /** 持久化调度模式（与账号池变更一样走 CONNECT_ROUTE 即时写入）。 */
+  const setSchedule = React.useCallback(async (mode: ScheduleMode) => {
+    setScheduleMode(mode);
+    setConnectNotice(null);
     try {
       const response = await fetch(CONNECT_ROUTE, {
         method: "POST",
         headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
-        body: JSON.stringify({ baseUrl, inappKey: key }),
+        body: JSON.stringify({ setSchedule: true, [SCHEDULE_MODE_FIELD]: mode }),
       });
-      const detail = (await response.json()) as { ok?: boolean; error?: string | null; totalModels?: number };
-      if (!response.ok || detail.ok !== true) {
-        setConnectStatus(detail.error ?? t("error"));
-      } else {
-        setConnectStatus(t("connected") + " · " + String(detail.totalModels ?? 0));
-        await load();
-      }
+      const detail = (await response.json()) as { ok?: boolean };
+      if (!response.ok || detail.ok !== true) throw new Error("schedule rejected");
+      setSavedSchedule(mode);
     } catch {
-      setConnectStatus(t("error"));
-    } finally {
-      if (keyRef.current) keyRef.current.value = "";
-      setConnecting(false);
+      setConnectNotice(t("error"));
+      await refreshAccounts();
     }
-  }, [baseUrl, load, t]);
+  }, [t, refreshAccounts]);
 
-  /** 自动同步：只请求本机发现，不传 Key；从手填回退恢复自动模式时也不需要任何凭据。 */
-  const autoSync = React.useCallback(async () => {
-    setAutoBusy(true);
-    setConnectStatus(null);
+  /** 添加账号：POST LOGIN_ROUTE 启动内置浏览器登录，随后轮询登录状态。 */
+  const startLogin = React.useCallback(async () => {
+    const failureText = (code?: string | null) => {
+      const known = ["browser-launch-failed", "window-closed", "login-timeout", "account-save-failed", "no-display", "cookie-rejected"];
+      return code && known.includes(code) ? t("loginFailed") + " (" + code + ")" : t("loginFailed");
+    };
+    setLoginBusy(true);
+    setConnectNotice(null);
     try {
-      const response = await fetch(CONNECT_ROUTE, {
+      const startResponse = await fetch(LOGIN_ROUTE, {
         method: "POST",
         headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
-        body: JSON.stringify({ auto: true }),
+        body: JSON.stringify({ login: true }),
+        cache: "no-store",
       });
-      const detail = (await response.json()) as { ok?: boolean; error?: string | null };
-      if (!response.ok || detail.ok !== true) setConnectStatus(detail.error ?? t("error"));
-      else setConnectStatus(t("autoMode") + " · " + t("connected"));
+      if (!startResponse.ok) {
+        const detail = (await startResponse.json().catch(() => null)) as { login?: CloudLoginState } | null;
+        if (detail?.login?.phase === "failed") setLogin(detail.login);
+        setConnectNotice(failureText(detail?.login?.error));
+        return;
+      }
+      // 轮询 GET LOGIN_ROUTE，最多 15 分钟（与登录窗口超时一致）；每 1.5 秒一次。
+      const deadline = Date.now() + 15 * 60 * 1000;
+      let phase = "";
+      let failure: string | null = "login-timeout";
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const pollResponse = await fetch(LOGIN_ROUTE, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
+        if (!pollResponse.ok) throw new Error("status-unavailable");
+        const detail = (await pollResponse.json()) as { ok?: boolean; login?: CloudLoginState };
+        const current = detail.login;
+        if (current) setLogin(current);
+        if (current?.phase === "failed") failure = current.error ?? null;
+        phase = current?.phase ?? "";
+        if (phase === "success" || phase === "failed") break;
+      }
+      if (phase === "success") {
+        setConnectNotice(t("loginDone"));
+      } else {
+        setConnectNotice(failureText(failure));
+      }
       await load();
     } catch {
-      setConnectStatus(t("error"));
+      setConnectNotice(t("error"));
     } finally {
-      setAutoBusy(false);
+      setLoginBusy(false);
     }
-  }, [load, t]);
+  }, [t, load]);
+
+  const removeAccount = React.useCallback(async (id: string) => {
+    setConnectNotice(null);
+    try {
+      const response = await fetch(CONNECT_ROUTE, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ removeAccount: true, id }),
+      });
+      const detail = (await response.json()) as { ok?: boolean };
+      if (!response.ok || detail.ok !== true) setConnectNotice(t("error"));
+      else await load();
+    } catch {
+      setConnectNotice(t("error"));
+    }
+  }, [t, load]);
+
+  const setActive = React.useCallback(async (id: string) => {
+    setActiveAccountId(id);
+    setConnectNotice(null);
+    try {
+      const response = await fetch(CONNECT_ROUTE, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ setActive: true, id }),
+      });
+      const detail = (await response.json()) as { ok?: boolean };
+      if (!response.ok || detail.ok !== true) throw new Error("setActive rejected");
+    } catch {
+      setConnectNotice(t("error"));
+      await refreshAccounts();
+    }
+  }, [t, refreshAccounts]);
+
+  const toggleEnabled = React.useCallback(async (id: string, enabled: boolean) => {
+    setConnectNotice(null);
+    try {
+      const response = await fetch(CONNECT_ROUTE, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ enableAccount: true, id, enabled }),
+      });
+      const detail = (await response.json()) as { ok?: boolean };
+      if (!response.ok || detail.ok !== true) setConnectNotice(t("error"));
+      else await load();
+    } catch {
+      setConnectNotice(t("error"));
+    }
+  }, [t, load]);
 
   const statusLabel = error ?? (retrying ? t("retrying") : allDirty ? t("dirty") : t("clean"));
   const models = catalog?.models ?? [];
-  const modeLabel = connection?.mode === "auto" ? t("autoMode")
-    : connection?.mode === "manual" ? t("manualMode") : t("unconfigured");
-  const availablePoints = credits?.availablePoints;
-  const pointsLabel = credits === null || availablePoints === null || availablePoints === undefined
-    ? t("contextUnknown") : String(availablePoints);
-  const accountName = identity?.nickname || "<nickname>";
+  const modeLabel = connection?.mode === "cloud" ? "cloud" : t("unconfigured");
 
   const accountsPanel = (
     <div role="tabpanel" id={"dumate-panel-accounts"} aria-labelledby={"dumate-tab-accounts"}>
-      <section aria-label={t("accountTitle")} style={boxStyle}>
-        <h3 style={fieldTitleStyle}>{t("accountTitle")}</h3>
-        <span style={hintStyle}>
-          {account?.connected === true ? t("loggedIn") : t("loggedOut")}
-          {account?.isActive === true ? " · " + t("loggedIn") : ""}
-        </span>
-        <span aria-label={t("accountName")}>{t("accountName")}: <code>{accountName}</code></span>
-        <span aria-label={t("loginType")}>{t("loginType")}: {account?.loginType ?? t("contextUnknown")}</span>
-        <span aria-label={t("lastLogin")}>{t("lastLogin")}: {formatTime(account?.lastSuccessfulLoginAt ?? account?.lastLogin ?? null)}</span>
-        <span aria-label={t("creditsLabel")}>{t("creditsLabel")}: {pointsLabel}</span>
-        {credits?.stale === true ? <span>{t("creditsStale")}</span> : null}
-        {credits?.throttled === true ? <span>{t("throttled")}</span> : null}
-        <button type="button" onClick={() => void detectAccount()} disabled={busy || detecting}>
-          {detecting ? t("accountDetecting") : t("accountDetect")}
+      <section aria-label={t("accountPoolTitle")} style={boxStyle}>
+        <h3 style={fieldTitleStyle}>{t("accountPoolTitle")}</h3>
+        <span style={hintStyle}>{t("accountPoolHint")}</span>
+        <button type="button" onClick={() => startLogin()} disabled={busy || loginBusy}>
+          {loginBusy ? t("loginBusy") : t("addAccount")}
         </button>
-        <button type="button" onClick={autoSync} disabled={busy || autoBusy}>{t("autoSync")}</button>
+        <a href="https://login.bce.baidu.com/?redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F" target="_blank" rel="noopener noreferrer">{t("officialLogin")}</a>
+        {connectNotice !== null ? <span role="status">{connectNotice}</span> : null}
+        {accounts.length === 0 ? <span style={hintStyle}>{t("noAccounts")}</span> : (
+          <table style={tableStyle}>
+            <thead><tr>
+              <th>{t("columnAccount")}</th>
+              <th>{t("columnEnable")}</th>
+              <th>{t("activeAccountLabel")}</th>
+              <th>{t("lastUsed")}</th>
+              <th></th>
+            </tr></thead>
+            <tbody>
+              {accounts.map((account) => (
+                <tr key={account.id}>
+                  <td>
+                    {account.nickname}
+                    {account.lastError ? <span>{" · "}{t("accountStatusError")}</span> : null}
+                  </td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      checked={account.enabled}
+                      onChange={(e) => void toggleEnabled(account.id, e.target.checked)}
+                      aria-label={t(account.enabled ? "accountEnabled" : "accountDisabled")}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      type="radio"
+                      name="dumate-active-account"
+                      checked={account.active}
+                      disabled={!account.enabled}
+                      onChange={() => void setActive(account.id)}
+                      aria-label={t("activeAccountLabel")}
+                    />
+                  </td>
+                  <td>{formatTime(account.lastUsedAt)}</td>
+                  <td>
+                    <button type="button" onClick={() => void removeAccount(account.id)}>{t("removeAccount")}</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </section>
-      <section aria-label={t("connectionTitle")} style={boxStyle}>
-        <h3 style={fieldTitleStyle}>{t("connectionTitle")}</h3>
-        <span style={hintStyle}>{t("connectionHint")}</span>
+      <section aria-label={t("scheduleLabel")} style={boxStyle}>
+        <h3 style={fieldTitleStyle}>{t("scheduleLabel")}</h3>
+        <span style={hintStyle}>{t("scheduleHint")}</span>
         <label style={labelStyle}>
-          <span>{t("baseUrlLabel")}</span>
           <input
-            type="text"
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            aria-label={t("baseUrlLabel")}
-            placeholder="http://127.0.0.1:PORT/api/qianfanproxy/v1"
-            size={48}
+            type="radio"
+            name="dumate-schedule-mode"
+            checked={scheduleMode === "manual"}
+            onChange={() => void setSchedule("manual")}
+            aria-label={t("scheduleManual")}
           />
+          <span>{t("scheduleManual")}</span>
         </label>
         <label style={labelStyle}>
-          <span>{t("inappKeyLabel")}</span>
-          <input type="password" ref={keyRef} aria-label={t("inappKeyLabel")} autoComplete="off" size={28} />
+          <input
+            type="radio"
+            name="dumate-schedule-mode"
+            checked={scheduleMode === "auto"}
+            onChange={() => void setSchedule("auto")}
+            aria-label={t("scheduleAuto")}
+          />
+          <span>{t("scheduleAuto")}</span>
         </label>
-        <button type="button" onClick={connect} disabled={busy || connecting}>{t("connect")}</button>
-        <span>{configured ? t("configured") : t("unconfigured")}</span>
-        {connectStatus !== null ? <span>{connectStatus}</span> : null}
+        <label style={labelStyle}>
+          <span>{t("activeAccountLabel")}</span>
+          <select
+            style={selectStyle}
+            value={activeAccountId}
+            onChange={(e) => void setActive(e.target.value)}
+            aria-label={t("activeAccountLabel")}
+          >
+            {accounts.length === 0 ? <option value="">{t("noAccounts")}</option> : accounts.map((account) => (
+              <option key={account.id} value={account.id}>{account.nickname}</option>
+            ))}
+          </select>
+        </label>
       </section>
     </div>
   );
@@ -412,8 +509,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
         <button type="button" onClick={() => {
           setState((p) => discardCard(p));
           setAccountRefresh(savedRefresh);
-          setAutoSignin(rewards?.autoSignin ?? false);
-          setAutoDraw(rewards?.autoDraw ?? false);
+          setScheduleMode(savedSchedule);
         }} disabled={!allDirty || busy}>{t("discard")}</button>
       </div>
       {catalog === null ? <p>{retrying ? t("retrying") : t("empty")}</p> : (
@@ -431,7 +527,9 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
                 <tr key={DUMATE_PROVIDER + "/" + model.id}>
                   <td><input type="checkbox" checked={state.draft.includes(model.id)} onChange={() => setState((p) => toggleCard(p, model.id))} aria-label={model.id} /></td>
                   <td>
-                    <code>{model.id}</code>{" · "}{model.name}{" · "}{creditLabel(model.creditMultiplier)}
+                    <code>{model.id}</code>
+                    {model.name && model.name !== model.id ? " · " + model.name : ""}
+                    {model.creditMultiplier !== null ? " · x" + model.creditMultiplier : ""}
                     {model.cli ? " · " + t("cli") : ""}
                   </td>
                   <td>{nativeWindow === null ? t("contextUnknown") : formatTokens(nativeWindow)}</td>
@@ -463,67 +561,6 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     </div>
   );
 
-  /** 手动触发签到/抽奖；只发写请求，不改动任何模型草稿。 */
-  const runRewardsNow = React.useCallback(async (action: "signin" | "draw" | "both") => {
-    setRewardsBusy(true);
-    setRewardsNotice(null);
-    try {
-      const response = await fetch(REWARDS_ROUTE, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
-        body: JSON.stringify({ action }),
-      });
-      const detail = (await response.json()) as RewardsResponse;
-      setRewards(detail.rewards ?? null);
-      if (!response.ok || detail.ok !== true) setRewardsNotice(detail.error ?? t("error"));
-      else setRewardsNotice(t("runResult") + ": " + (detail.action ?? "ok"));
-    } catch {
-      setRewardsNotice(t("error"));
-    } finally {
-      setRewardsBusy(false);
-    }
-  }, [t]);
-
-  /** 丢弃签到/抽奖草稿：回到已保存的快照值。 */
-  const discardRewardsEdits = React.useCallback(() => {
-    setAutoSignin(rewards?.autoSignin ?? false);
-    setAutoDraw(rewards?.autoDraw ?? false);
-  }, [rewards]);
-
-  const rewardsPanel = (
-    <section aria-label={t("rewardsTitle")} style={boxStyle}>
-      <h3 style={fieldTitleStyle}>{t("rewardsTitle")}</h3>
-      <span style={hintStyle}>{t("rewardsHint")}</span>
-      <label style={labelStyle}>
-        <input type="checkbox" checked={autoSignin} onChange={(e) => setAutoSignin(e.target.checked)} aria-label={t("autoSigninLabel")} />
-        <span>{t("autoSigninLabel")}</span>
-      </label>
-      <span style={hintStyle}>{t("autoSigninHint")}</span>
-      <label style={labelStyle}>
-        <input type="checkbox" checked={autoDraw} onChange={(e) => setAutoDraw(e.target.checked)} aria-label={t("autoDrawLabel")} />
-        <span>{t("autoDrawLabel")}</span>
-      </label>
-      <span style={hintStyle}>{t("autoDrawHint")}</span>
-      <div style={rowStyle}>
-        <span aria-label={t("signinStatus")}>{t("signinStatus")}: {rewards?.signinDone ? t("signinDone") : t("signinPending")}</span>
-        <span aria-label={t("drawStatusLabel")}>{t("drawStatusLabel")}: {rewards?.drawDone ? t("drawDone") : t("drawPending")}</span>
-        {rewards?.remainingDraws !== null && rewards?.remainingDraws !== undefined
-          ? <span aria-label={t("drawRemaining")}>{t("drawRemaining")}: {rewards.remainingDraws}</span>
-          : null}
-        {rewards?.lastPrize ? <span>{t("runResult")}: {rewards.lastPrize}</span> : null}
-        {rewards?.physicalPrizeNotice ? <span>{t("physicalPrizeHint")}</span> : null}
-        {rewards?.lastError === "session-expired" || rewards?.lastError === "rewardsNeedLogin"
-          ? <span>{t("rewardsNeedLogin")}</span> : null}
-      </div>
-      <div style={rowStyle}>
-        <button type="button" onClick={() => void runRewardsNow("both")} disabled={rewardsBusy || busy}>
-          {rewardsBusy ? t("running") : t("runNow")}
-        </button>
-        {rewardsNotice !== null ? <span>{rewardsNotice}</span> : null}
-      </div>
-    </section>
-  );
-
   const capabilitiesPanel = (
     <div role="tabpanel" id={"dumate-panel-capabilities"} aria-labelledby={"dumate-tab-capabilities"}>
       <section aria-label={t("capabilityTitle")} style={boxStyle}>
@@ -546,13 +583,12 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
         </label>
         <span style={hintStyle}>{t("refreshRateHint")}</span>
       </section>
-      {rewardsPanel}
       <div style={rowStyle}>
         <button type="button" onClick={save} disabled={!allDirty || busy}>{t("save")}</button>
         <button type="button" onClick={() => {
           setState((p) => discardCard(p));
           setAccountRefresh(savedRefresh);
-          discardRewardsEdits();
+          setScheduleMode(savedSchedule);
         }} disabled={!allDirty || busy}>{t("discard")}</button>
       </div>
     </div>
@@ -564,11 +600,11 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
         <h3 style={fieldTitleStyle}>{t("diagnosticTitle")}</h3>
         <span style={hintStyle}>{t("diagnosticHint")}</span>
         <span aria-label={t("diagConnection")}>{t("diagConnection")}: {modeLabel}</span>
-        <span aria-label={t("diagSource")}>{t("diagSource")}: {source ?? t("contextUnknown")}</span>
+        <span aria-label={t("diagSource")}>{t("diagSource")}: {connection?.mode === "cloud" ? "cloud" : t("contextUnknown")}</span>
         <span aria-label={t("diagModels")}>{t("diagModels")}: {catalog?.totalModels ?? 0}</span>
         <span aria-label={t("diagEnabled")}>{t("diagEnabled")}: {state.saved.length}</span>
         <span aria-label={t("diagStatus")}>{t("diagStatus")}: {statusLabel}</span>
-        <span>{t("baseUrlLabel")}: {baseUrl || t("contextUnknown")}</span>
+        <span>{connection?.baseUrl ?? t("contextUnknown")}</span>
       </section>
     </div>
   );

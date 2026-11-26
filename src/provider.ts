@@ -1,31 +1,31 @@
 /**
- * 参考了谁：dsh-dumate-connect（MIT, Corrine Hu）；dumate2api（MIT）；corrinehu/dsh-workbuddy-connect（MIT, Copyright (c) 2026 Corrine Hu）——连接内核的参照
- * 参考了什么：本机 DuMate 回环代理的 OpenAI 兼容 /chat/completions 流式调用；dsh-llm 的 LlmAdapter 抽象（listModels / stream）、StreamChunk 与 FinishReason 协议
- * 改动了什么：不复制上游源码；请求侧把系统/用户/助手/工具结果消息、助手推理与工具调用、tools 声明按 OpenAI 兼容形态转发；
+ * 参考了谁：dsh-dumate-connect（MIT, Corrine Hu）；dumate2api（MIT, wearetheone777）——云端 Web 传输口径
+ * 参考了什么：dsh-llm 的 LlmAdapter 抽象（listModels / stream）、StreamChunk 与 FinishReason 协议；
+ *             dumate2api src/web-pool.js @ db5c434 的 chat/completions 请求形态：Authorization Bearer 模型 token、
+ *             无 attributionHeaders、X-Dumate-Client-Type:web、X-Dumate-Account-Id:global，仅允许 WEB 模型目录里的 id。
+ * 改动了什么：0.3.0起删除本机回环代理与独立网关两套传输，只保留云端账号池取票后的 DuMate Web 直连；
+ *             请求侧把系统/用户/助手/工具结果消息、助手推理与工具调用、tools 声明按 OpenAI 兼容形态转发；
  *             响应侧把 reasoning_content 解析为 reasoning 块、content 解析为 text 块、delta.tool_calls 解析为 tool-call 块，
  *             并按 finish_reason 映射 stop / tool-calls / max-tokens / error；usage 在终止 finish 之前发出；
- *             每个 provider 请求合并 attributionHeaders()；凭据仅从进程环境读取、不打印不落盘；
- *             缺配置 / 传输失败 / 上游 HTTP 错误一律以标准 finish error / aborted 报告，不伪装成助手回答；listModels 只返回 SDK 允许的字段；图片与多模态仍不支持，不伪造。
+ *             缺账号 / 传输失败 / 上游 HTTP 错误一律以标准 finish error / aborted 报告，不伪装成助手回答。
  */
-import { LlmAdapter, attributionHeaders, type FinishReason, type GenerateOptions, type LlmModelInfo, type StreamChunk, type TokenUsage, type ToolCallId, type ToolSchema } from "@deepseek-ai/dsh-llm";
-import { DUMATE_PROVIDER, PLUGIN_NAME } from "./contract";
+import { LlmAdapter, type FinishReason, type GenerateOptions, type LlmModelInfo, type StreamChunk, type TokenUsage, type ToolCallId, type ToolSchema } from "@deepseek-ai/dsh-llm";
+import { DUMATE_PROVIDER, CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL, PLUGIN_NAME } from "./contract";
 import type { DumateModel } from "./contract";
 
-export const DUMATE_BASE_URL_ENV = "DUMATE_BASE_URL";
-export const DUMATE_INAPP_KEY_ENV = "DUMATE_INAPP_KEY";
-export const DUMATE_CONFIG_PATH_ENV = "DUMATE_CONFIG_PATH";
-export const DUMATE_CONFIG_TIMEOUT_ENV = "DUMATE_CONFIG_TIMEOUT_MS";
-export const DEFAULT_CONFIG_PATH = "/v3/config";
-export const DEFAULT_CONFIG_TIMEOUT_MS = 8000;
-
 export interface DumateProviderOptions {
-  /** 显式注入的取环境函数；缺省读 process.env，便于测试且不触碰宿主凭据。 */
+  enabledModelIds?: () => readonly string[] | undefined;
+  /** 显式注入的取环境函数；云端直连不再读环境，保留仅为兼容旧测试。 */
   env?: (name: string) => string | undefined;
   /** 显式注入的 fetch；缺省用全局 fetch。 */
   fetchImpl?: typeof fetch;
+  /** 云端取票：宿主侧账号池每次调用返回「当前选号账号 + 模型 token」；无账号返回 null。 */
+  cloudTicket?: () => Promise<{ accountId: string; token: string } | null>;
+  /** 上游 401 时通知宿主侧账号池把该账号 token 置为失效。 */
+  invalidateAccount?: (accountId: string) => void;
   /** 显式注入的目录读取；保留给宿主侧装配使用。 */
   catalog?: () => Promise<readonly DumateModel[]>;
-  /** 保留给配置发现与调用方显式设置；聊天流式请求不使用整体超时，以免长思考被误取消。 */
+  /** 保留给调用方显式设置；聊天流式请求不使用整体超时，以免长思考被误取消。 */
   timeoutMs?: number;
 }
 
@@ -48,7 +48,7 @@ function blockText(content: unknown, type: "text" | "reasoning"): string {
       return part.type === type && typeof part.text === "string" ? part.text : "";
     })
     .filter((text: string) => text.length > 0)
-    .join("\n");
+    .join("\\n");
 }
 
 function textOf(content: unknown): string {
@@ -380,6 +380,7 @@ function* chunksFromEvent(event: string, projector: ChunkProjector): Generator<S
 
 export class DumateAdapter extends LlmAdapter {
   private readonly options: DumateProviderOptions;
+  private catalogConfigured = false;
   private readonly models = new Map<string, DumateModel>();
 
   constructor(options: DumateProviderOptions = {}) {
@@ -388,6 +389,7 @@ export class DumateAdapter extends LlmAdapter {
   }
 
   setCatalog(models: readonly DumateModel[]): void {
+    this.catalogConfigured = true;
     this.models.clear();
     for (const model of models) this.models.set(model.id, model);
   }
@@ -398,7 +400,8 @@ export class DumateAdapter extends LlmAdapter {
 
   async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     if (provider !== DUMATE_PROVIDER) return [];
-    return [...this.models.values()].map((model) => ({
+    const enabled = this.options.enabledModelIds?.();
+    return [...this.models.values()].filter((model) => enabled === undefined || enabled.includes(model.id)).map((model) => ({
       provider,
       id: model.id,
       name: model.name,
@@ -409,16 +412,18 @@ export class DumateAdapter extends LlmAdapter {
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const signal = options.signal;
     if (signal?.aborted) return;
-    const baseUrl = readEnv(this.options, DUMATE_BASE_URL_ENV);
-    const inappKey = readEnv(this.options, DUMATE_INAPP_KEY_ENV);
-    const missing: string[] = [];
-    if (!baseUrl) missing.push(DUMATE_BASE_URL_ENV);
-    if (!inappKey) missing.push(DUMATE_INAPP_KEY_ENV);
-    const missingText = missing.length > 0
-      ? "DuMate 连接尚未配置：启动时会从本机已登录的 DuMate 自动读取 " + missing.join(" 与 ") + "；若自动发现不可用，请在插件设置中点击「自动同步本机 DuMate」或手动填写回环地址与 Inapp Key。凭据只在进程内存中，不会打印或上传。"
-      : null;
-    if (missingText !== null) {
-      yield* terminateWithFailure({ message: missingText, code: "NOT_CONFIGURED" });
+    if (this.catalogConfigured ? !this.models.has(options.model) : options.model !== CLOUD_MODEL) {
+      yield* terminateWithFailure({ message: "DuMate 云端模式不支持此模型", code: "INVALID_MODEL" });
+      return;
+    }
+    let ticket: { accountId: string; token: string } | null = null;
+    try {
+      ticket = await this.options.cloudTicket?.() ?? null;
+    } catch {
+      ticket = null;
+    }
+    if (ticket === null) {
+      yield* terminateWithFailure({ message: "DuMate 账号池里没有可用账号，请先在账号页添加账号", code: "NOT_CONFIGURED" });
       return;
     }
     const fetchImpl = this.options.fetchImpl ?? fetch;
@@ -427,13 +432,14 @@ export class DumateAdapter extends LlmAdapter {
     signal?.addEventListener("abort", onAbort, { once: true });
     let response: Response;
     try {
-      response = await fetchImpl(new URL("chat/completions", baseUrl!.endsWith("/") ? baseUrl! : baseUrl! + "/").toString(), {
+      response = await fetchImpl(new URL("chat/completions", CLOUD_GATEWAY_BASE_URL.endsWith("/") ? CLOUD_GATEWAY_BASE_URL : CLOUD_GATEWAY_BASE_URL + "/").toString(), {
         method: "POST",
         headers: {
-          ...attributionHeaders(),
           "content-type": "application/json",
           accept: "text/event-stream",
-          "X-Dumate-Inapp-Key": inappKey!,
+          Authorization: "Bearer " + ticket.token,
+          "X-Dumate-Client-Type": "web",
+          "X-Dumate-Account-Id": "global",
         },
         body: JSON.stringify({
           model: options.model,
@@ -445,6 +451,7 @@ export class DumateAdapter extends LlmAdapter {
           ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
           ...(options.stop === undefined ? {} : { stop: options.stop }),
         }),
+        redirect: "error",
         signal: controller.signal,
       });
     } catch (error) {
@@ -453,7 +460,7 @@ export class DumateAdapter extends LlmAdapter {
         yield* terminateWithFailure({ message: "DuMate 流式请求已取消", code: "ABORTED" });
       } else {
         yield* terminateWithFailure({
-          message: "无法连接本机 DuMate 代理（" + (error instanceof Error ? error.message : String(error)) + "）",
+          message: "无法连接 DuMate 云端网关（" + (error instanceof Error ? error.message : String(error)) + "）",
           code: "TRANSPORT_ERROR",
         });
       }
@@ -461,9 +468,13 @@ export class DumateAdapter extends LlmAdapter {
     }
     if (!response.ok || !response.body) {
       signal?.removeEventListener("abort", onAbort);
-      const failure: DumateFailure = response.ok
-        ? { message: "DuMate 代理返回空响应体", code: "EMPTY_RESPONSE", status: response.status }
-        : await failureFromResponse(response.status, response);
+      await response.body?.cancel().catch(() => {});
+      if (response.status === 401) {
+        this.options.invalidateAccount?.(ticket.accountId);
+        yield* terminateWithFailure({ message: "模型 token 已过期或无效，请重新添加或刷新该账号 Cookie", code: "WEB_TOKEN_INVALID", status: 401 });
+        return;
+      }
+      const failure: DumateFailure = await failureFromResponse(response.status, response);
       yield* terminateWithFailure(failure);
       return;
     }
@@ -490,6 +501,9 @@ export class DumateAdapter extends LlmAdapter {
         for (const chunk of chunksFromEvent(buffer, projector)) yield chunk;
       }
       for (const chunk of projector.close(aborted)) yield chunk;
+    } catch {
+      yield* terminateWithFailure(signal?.aborted ? { message: "请求已取消", code: "ABORTED" }
+        : { message: "DuMate 云端流式连接中断", code: "CLOUD_STREAM_ERROR" });
     } finally {
       signal?.removeEventListener("abort", onAbort);
       reader.releaseLock();
@@ -513,7 +527,7 @@ async function failureFromResponse(status: number, response: Response): Promise<
       if (Number.isFinite(seconds) && seconds >= 0) providerRetryAfterMs = Math.floor(seconds * 1000);
     }
   }
-  let message = "DuMate 代理返回 HTTP " + String(status);
+  let message = "DuMate 云端返回 HTTP " + String(status);
   let code = "HTTP_" + String(status);
   try {
     const raw = await response.text();

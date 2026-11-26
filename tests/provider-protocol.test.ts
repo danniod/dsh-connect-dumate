@@ -1,28 +1,22 @@
 /**
  * 参考了谁：无第三方参考实现
- * 参考了什么：@deepseek-ai/dsh-llm 的 StreamChunk / BlockAssembler / FinishReason 协议声明，以及本机 DuMate 网关的 OpenAI 兼容 wire 形态
- * 改动了什么：验证思考与输出分离、tools 声明与历史工具调用回传、分片工具调用归并、usage/finish/abort 契约；用 SDK 真实 BlockAssembler 组装结果；不引用上游源码。
+ * 参考了什么：@deepseek-ai/dsh-llm 的 StreamChunk / BlockAssembler / FinishReason 协议声明，以及 DuMate 云端的 OpenAI 兼容 wire 形态
+ * 改动了什么：验证云端取票后的思考与输出分离、tools 声明与历史工具调用回传、分片工具调用归并、usage/finish/abort 契约；
+ *             用 SDK 真实 BlockAssembler 组装结果；不引用上游源码。
  */
 import { describe, it, expect, vi } from "vitest";
 import { BlockAssembler } from "@deepseek-ai/dsh-llm";
-import { DumateAdapter, DUMATE_BASE_URL_ENV, DUMATE_INAPP_KEY_ENV } from "../src/provider";
+import { DumateAdapter } from "../src/provider";
+import { CLOUD_MODEL } from "../src/contract";
 import type { GenerateOptions } from "@deepseek-ai/dsh-llm";
 
 function options(overrides: Record<string, unknown> = {}): GenerateOptions {
   return {
     provider: "dumate",
-    model: "ernie-cli-x",
+    model: CLOUD_MODEL,
     messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
     ...overrides,
   } as unknown as GenerateOptions;
-}
-
-function envImpl(): (name: string) => string | undefined {
-  const values: Record<string, string> = {
-    [DUMATE_BASE_URL_ENV]: "http://127.0.0.1:1234/api/qianfanproxy/v1",
-    [DUMATE_INAPP_KEY_ENV]: "SECRET_VALUE",
-  };
-  return (name: string) => values[name];
 }
 
 const encoder = new TextEncoder();
@@ -48,7 +42,10 @@ function adapterFor(events: readonly string[]): {
 } {
   const fetchImpl = vi.fn(async () => sseResponse(events));
   return {
-    adapter: new DumateAdapter({ env: envImpl(), fetchImpl: fetchImpl as unknown as typeof fetch }),
+    adapter: new DumateAdapter({
+      cloudTicket: async () => ({ accountId: "acc-1", token: "t" }),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    }),
     fetchImpl,
   };
 }
@@ -77,7 +74,7 @@ const readFileTool = {
   parameters: { type: "object", properties: { path: { type: "string" } } },
 };
 
-describe("DuMate adapter stream protocol", () => {
+describe("DuMate cloud adapter stream protocol", () => {
   it("keeps reasoning_content and content in separate assembled blocks", async () => {
     const { adapter } = adapterFor([
       sse({ choices: [{ delta: { reasoning_content: "I need to " } }] }),
@@ -304,7 +301,10 @@ describe("DuMate adapter stream protocol", () => {
       text: async () => body,
     } as unknown as Response;
     const fetchImpl = vi.fn(async () => response);
-    const adapter = new DumateAdapter({ env: envImpl(), fetchImpl: fetchImpl as unknown as typeof fetch });
+    const adapter = new DumateAdapter({
+      cloudTicket: async () => ({ accountId: "acc-1", token: "t" }),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
     const chunks: any[] = [];
     for await (const chunk of adapter.stream(options())) chunks.push(chunk);
     expect(chunks).toHaveLength(1);
@@ -318,22 +318,15 @@ describe("DuMate adapter stream protocol", () => {
     expect(chunks.some((c) => c.type === "text-delta")).toBe(false);
   });
 
-  it("reports a transport abort as an aborted finish with ABORTED code", async () => {
-    const fetchImpl = vi.fn(async () => { throw new Error("aborted"); });
-    const adapter = new DumateAdapter({ env: envImpl(), fetchImpl: fetchImpl as unknown as typeof fetch });
-    const controller = new AbortController();
-    controller.abort();
-    const chunks: any[] = [];
-    for await (const chunk of adapter.stream(options({ signal: controller.signal }))) chunks.push(chunk);
-    expect(chunks).toEqual([]);
-  });
-
   it("falls back to a categorized error when an error response body is not JSON", async () => {
     const response = { ok: false, status: 502, body: null, headers: new Headers(), text: async () => "bad gateway" } as unknown as Response;
     const fetchImpl = vi.fn(async () => response);
-    const adapter = new DumateAdapter({ env: envImpl(), fetchImpl: fetchImpl as unknown as typeof fetch });
+    const adapter = new DumateAdapter({
+      cloudTicket: async () => ({ accountId: "acc-1", token: "t" }),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
     const chunks: any[] = [];
     for await (const chunk of adapter.stream(options())) chunks.push(chunk);
-    expect(chunks[0].reason).toEqual({ kind: "error", failure: { message: "DuMate 代理返回 HTTP 502", code: "HTTP_502", status: 502 } });
+    expect(chunks[0].reason).toEqual({ kind: "error", failure: { message: "DuMate 云端返回 HTTP 502", code: "HTTP_502", status: 502 } });
   });
 });

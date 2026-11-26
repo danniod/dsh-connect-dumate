@@ -1,15 +1,27 @@
 # dsh-connect-dumate
 
-> Connect DeepSeek Harness (DSH) to the models of a locally installed **DuMate (Baidu Dazi)** desktop app.
+> Connect DeepSeek Harness (DSH) to **DuMate (Baidu Dazi)** cloud models. Since `0.3.0` this is a **cloud account-pool single mode**: no local DuMate desktop app and no standalone gateway configuration.
+
+## Cloud account pool
+
+The plugin manages DuMate login credentials (cookies) in an account pool, exchanges them for short-lived model tokens on demand, and streams completions directly from the DuMate cloud gateway `https://dumate-svc.baidu.com/gateway/apis/v1`.
+
+- **Add account**: click **Add account** on the Accounts tab. The plugin launches your system browser via `playwright-core`, opens the Baidu sign-in page (`login.bce.baidu.com`), waits for sign-in (SMS / account / QR / sub-user), then captures the `BDUSS` and session cookies into the pool. Browser sign-in requires a graphical session.
+- **Credential storage**: cookies are written in plain text to `~/.dsh/dsh-connect-dumate.settings.json` (mode 0600), matching dumate2api's `data/web-accounts.json` approach. Cookie values are never echoed in public responses, logs or the status page; the UI shows only the nickname.
+- **Token management**: each account exchanges cookies for a model token at `www.dumate.cn/api/dumate/app/token/get` (refresh 5 minutes early, concurrent refresh deduplicated, cache cleared on 401), with two-domain failover (`www.dumate.cn` and `console.bce.baidu.com`).
+- **Scheduling**: configure **Manual pick / Auto rotate** on the settings page. Manual mode fixes the active account; auto mode rotates starting from the active account.
+- **Model catalogue**: reads text-output model metadata from the newest valid desktop profile’s `opencode.json → provider.QianfanPersonalQuota.models`. Missing configuration falls back to `model-text`. Listing does not guarantee cloud access.
+
+Cloud transport is independently implemented with reference to [dumate2api web-pool.js / login-browser.js / accounts.js (MIT)](https://github.com/wearetheone777/dumate2api/blob/db5c43483334618139464cc467bd28cf7a678004/); cookie management and the account pool live in the plugin's own settings file and share no data with dumate2api.
 
 ## Positioning and current state
 
-This is a DSH connector plugin: it reuses the credentials of an already signed-in local DuMate desktop app and its loopback proxy and exposes its models to the DSH model picker under a local DSH context budget. The model-management card shows a compact row: name / id, credit multiplier, maximum context and the per-model local budget.
+A DSH connector plugin that exposes DuMate cloud models to the DSH model picker, with an account-pool page and a per-model local context budget.
 
-- **IMPLEMENTED**: 14 files under `src/`, 13 test files (89 cases), a `tsdown` build producing `lib/`, a verified `npm pack --dry-run` manifest, and 4 read-only probes.
-- **Real-host verification and boundary**: `0.1.0` was installed into the local DSH Desktop profile, HMR-activated, and `/api/dsh-connect-dumate/status` returned 200. That smoke test exposed two defects: the client module declared `inject` with four npm package names while the host fiber gate checks runtime service names (`slots` / `locale`), so the module stayed pending and no settings page appeared; and there was no GUI connection entry, so the empty catalogue was dropped by the host `buildModelCatalog` and the model picker had no DuMate group. `0.1.1` fixes both (runtime service names, connection form, public catalogue cache and `llm/adapters-updated` publication); `0.2.0` goes further and automatically reads the signed-in local DuMate account state, live points, current Inapp Key and runtime model catalogue at startup, with no manual entry. As requested, **each repair is packaged only in the project directory for the user to install; none of 0.1.1, 0.2.0, 0.2.1, 0.2.2 or 0.2.3 has been re-tested on a real host**. The auto-sync chain is covered by offline unit tests, read-only local evidence and same-scenario isolated rendering.
-- **IMPLEMENTED (0.2.1 protocol completion)**: `src/provider.ts` maps `reasoning_content` / `reasoning` / `reasoning_text` to a separate `reasoning` block and `content` to a `text` block, forwards `tools`, `assistant.tool_calls` and `tool.tool_call_id`, and merges streamed `delta.tool_calls` fragments into an SDK `tool-call` block; `finish_reason` maps to `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`, with usage emitted before the terminal finish; missing configuration, transport failures and upstream HTTP errors (e.g. 429) are reported as a standard `finish {kind:"error"|"aborted", failure}` instead of being disguised as assistant text.
-- **PLANNED / NOT IMPLEMENTED**: multimodal capability verification, image input, auto-continue, account pools, DSML and CLI support. None of these is claimed as available. Local auto discovery targets macOS with a signed-in desktop app; other platforms or a stopped app keep the manual fallback.
+- **IMPLEMENTED**: 16 files under `src/`, 14 test files (97 cases), a `tsdown` build producing `lib/`, a verified `npm pack --dry-run` manifest, and 4 read-only probes. `0.3.0` ships the cloud account pool (browser login, cookie persistence, per-account token exchange, manual/auto scheduling).
+- **Real-host verification boundary**: `0.1.0` was installed into a local DSH Desktop host and HMR-activated; `0.1.1`–`0.2.5` were local-desktop / Web / gateway era releases and **none was re-tested on a real host**. `0.3.0` is covered by typecheck, 97 offline unit tests and the tsdown build; real host assembly is still unverified — verify with the Usage section after installing.
+- **IMPLEMENTED (protocol)**: `src/provider.ts` maps `reasoning_content` / `reasoning` / `reasoning_text` to a separate `reasoning` block and `content` to a `text` block, forwards `tools`, `assistant.tool_calls` and `tool.tool_call_id`, merges fragmented `delta.tool_calls` into SDK `tool-call` blocks, maps `finish_reason` to `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`, and emits usage before the terminal finish. Missing accounts, expired tokens and upstream HTTP errors are reported as a standard `finish {kind:"error"|"aborted", failure}` instead of disguised assistant text.
+- **PLANNED / NOT IMPLEMENTED**: multimodal verification, image input, auto-continue, DSML, CLI and a multi-model catalogue. None of these is claimed as available.
 
 | File | Purpose |
 | --- | --- |
@@ -20,77 +32,70 @@ This is a DSH connector plugin: it reuses the credentials of an already signed-i
 | `docs/DESIGN.md` | Design facts, desensitised measurements, §5.3 source-header standard and per-file ownership |
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | Dependency, typecheck, build and test configuration |
 | `cordis.patch.yml` | Minimal host-bundle `insert` |
-| `src/` | Host entry, provider, catalogue parsing, credential redaction, state machine, context budget, settings store, client wiring, model card, copy |
-| `tests/` | 89 cases: catalogue fields, context-budget rules, 404/503 retry state machine, read-only credentials, provider protocol (including SDK `BlockAssembler` assembly of reasoning/output separation, tools round-trip, fragmented tool_calls, usage/finish/abort), four host routes and guards, connection-form credential isolation, cached catalogue visible at boot and last-good, independent row id and budget persistence, runtime client inject, static probe contracts, a real `LlmRuntime` seam (tools reach the adapter, SDK message constructors, `BlockAssembler` assembly), plus local discovery (whole rotated-log scan, per-key loopback validation, public account projection, live points, catalogue filtering and `/provider` fallback) |
+| `src/` | Host entry, provider, account-pool token exchange, browser login, catalogue, context budget, settings store, client wiring, model card, copy |
+| `tests/` | 97 cases: account-pool CRUD and scheduling, cookie validation/deduplication, settings whitelist and 0600, browser login flow, cloud provider protocol (reasoning/output separation, tools round-trip, fragmented tool_calls, usage/finish/abort, upstream error passthrough), four host routes and guards, cached catalogue visible at boot, runtime client inject, static probe contracts |
 | `scripts/probe-*.mjs` | 4 read-only probes (no token output, no credential refresh, no writes) |
 | `.gitignore` | Ignores `node_modules`, `lib/`, credentials and logs |
 
 ## Implementation overview
 
-- **Connection core**: `src/provider.ts` subclasses `LlmAdapter` from `@deepseek-ai/dsh-llm`, POSTs system/user/assistant/tool-result messages plus a `tools` declaration to `<DUMATE_BASE_URL>/chat/completions` and parses SSE. On the response side it splits `reasoning_content` from `content` into `reasoning` / `text` blocks, assembles fragmented `delta.tool_calls` into `tool-call` blocks, and emits the finish reason and usage according to `finish_reason`. `src/index.ts` registers via `ctx.llm.registerAdapter / registerConfigurableProviders / registerModelDiscovery`, owns `CONNECT_ROUTE`, the cached catalogue and a serial startup sync of the local DuMate state, and republishes `llm/adapters-updated` through the adapter handle's `replace`; every provider request merges `attributionHeaders()`. The earlier `createProvider(...) + openAICompletionsApi()` plan was abandoned.
-- **Model-management card (field shape from historical local evidence)**: a historical upstream call returned **28 models (16 `cli` models)** with **credit multipliers, reasoning tiers, multimodal flags and context/output limits**; the reference implementation discards everything except `id/name/tokens`. `src/catalog.ts` keeps the full field set, while `src/model-card.tsx` shows only 4 columns (Enable / Model / Maximum context / Local DSH budget): name, id, multiplier and CLI marker share one cell, and the reasoning, multimodal and output-limit columns are gone. **Refresh is a draft operation and requires an explicit save**; identity is always `provider + model id`, and the display name (including the ` · x<multiplier>` suffix) never participates in mapping. `src/context-budget.ts` fixes the rule: a native maximum of 200K or less always uses that maximum; above 200K the default is 200K and the only alternative is the model maximum; an unknown maximum hides the budget control and omits `contextWindow` from discovery. Budgets persist per model and feed the `contextWindow` reported by `registerModelDiscovery`; no 500K tier was added. The radios are laid out in a `fieldset` with `flex-wrap` so narrow rows wrap cleanly. In 0.2.0 auto mode the catalogue comes from the local runtime `opencode.json` (43 entries filtered and de-duplicated to 16 unique chat model ids); missing fields are never guessed.
-- **Credentials and privacy**: no login flow, no credential refresh, no writes to credential files, no token or header values printed; `uin` and nicknames are replaced with `<uin>` / `<nickname>`. Catalogue GETs use a read-only path gate, attribution headers, a timeout, `redirect: "error"` and `cache: "no-store"`; failures return a categorised message only. Auto discovery reads only the env dump in `electron.log`, the public login state in `auth.json` and the runtime config; it never reads cookies, `.cookie-key` or any database.
-- **Save and connect**: the plugin-owned settings file uses a five-field closed allowlist (`enabledModelIds` / `contextBudgets` / `baseUrl` / `cachedModels` / `cachedAt`). `SAVE_ROUTE` and `CONNECT_ROUTE` both merge a patch, so saving selections never erases the connection config or the cached catalogue; writes require a loopback Host/Origin and the `x-dsh-dumate-write` header. It does not depend on unverified `settingsScope.set` semantics. The host entry pins `settingsNs` to the independent `CORDIS_ROW_ID = dsh-connect-dumate` instead of deriving it from the Loader entry id.
-- **Connection form and catalogue cache** (new in 0.1.1): the settings page accepts a loopback base URL and Inapp Key → `CONNECT_ROUTE` writes both into the current `process.env` (the key is **memory only**: never persisted, printed or echoed; re-enter it after a host restart) → an upstream `/v3/config` GET follows. On success the **public** base URL and model metadata are cached to the settings file; at boot `adapter.setCatalog(cachedModels)` runs *before* `registerAdapter`, so the host `listModels` is non-empty from the first moment. A changed catalogue republishes `llm/adapters-updated` through the adapter handle's `replace`, which is what makes the GUI picker drop its cached catalogue; a failed or unconfigured refresh keeps the last-good cache and returns a categorised error only. The local runtime config is now the authoritative catalogue source; the manual form remains the fallback when auto discovery is unavailable, and no static catalogue is hard-coded.
-- **Local auto sync** (new in 0.2.0): on macOS, startup runs `src/local-discovery.ts`, which scans at most 3 rotated `electron.log` files newest-first (up to 8 MiB of full text each), extracts Inapp Key candidates and loopback ports in 52000..52999, and validates each over a GET `/health` (200 + JSON + `controlPlane` / `opencode`). It then reads the runtime XDG `opencode.json` for the catalogue, `auth.json` for the public login state, and `/api/dumate/points/quota_overview` + `/remaining` for live points. The Key is **written only into process memory**, never persisted, printed or echoed; account identity is always the `<uin>` / `<nickname>` placeholders; points and account live only in memory, never in the settings file. `STATUS` / `CATALOG` add the public `account` / `credits` / `connection` / `source` snapshots; the card shows login state, available points and an "Auto-sync local DuMate" button (`{auto:true}` restores auto mode from a manual fallback). Concurrent syncs are serialised; failures keep the last-good cache and a categorised error, and a Key rotation after a DuMate restart is recovered by the next sync.
-- **Provenance ships with the package**: `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `README.en.md`, `RELEASING.md` and `docs/DESIGN.md` are in the `package.json` `files` allowlist; `npm pack --dry-run --json` measured 11 shipped entries.
+- **Connection core**: `src/provider.ts` subclasses `LlmAdapter` from `@deepseek-ai/dsh-llm`, POSTs system/user/assistant/tool-result messages plus a `tools` declaration to `<CLOUD_GATEWAY_BASE_URL>/chat/completions` and parses SSE. Requests always carry `Authorization: Bearer <token>`, `X-Dumate-Client-Type: web` and `X-Dumate-Account-Id: global`. `src/index.ts` registers via `ctx.llm.registerAdapter / registerConfigurableProviders / registerModelDiscovery`; the catalogue comes from the desktop configuration. The earlier `createProvider(...) + openAICompletionsApi()` plan was abandoned.
+- **Account pool**: `src/web-session.ts` keeps per-account token runtimes (refresh 5 minutes early, shared inflight, 401 cache clear, two-domain failover, user-info reads); `src/index.ts` owns the account list and scheduling (manual = fixed active account, auto = rotation), `cloudTicket()` picks an account and hands the token to the adapter, and 401s call `invalidateAccount()` for that account only.
+- **Login flow**: `src/login-service.ts` reuses the system browser through `playwright-core` (Edge / Chrome / env `DUMATE_BROWSER_PATH`), uses a fresh temporary profile per login, opens the Baidu sign-in page and captures `BDUSS` + `bce-long-term-sessionid` after sign-in. A headless host returns `no-display`.
+- **Credentials & privacy**: cookies exist only between the account-pool settings file (mode 0600) and process memory; no public response echoes them. The status page projects only `uid` / `nickname` / status / active flag. Tokens are memory-only, never persisted.
+- **Save & connect**: the settings file uses a closed whitelist (`enabledModelIds` / `contextBudgets` / `accountRefreshSeconds` / `accounts` / `scheduleMode` / `activeAccountId`); `SAVE_ROUTE` and `CONNECT_ROUTE` both merge-write. Account add/remove/enable/disable, active selection and scheduling go through `CONNECT_ROUTE`; writes require a loopback Host/Origin and the `x-dsh-dumate-write` header. The host entry `settingsNs` is pinned to the independent `CORDIS_ROW_ID = dsh-connect-dumate`.
+- **Tabbed settings page**: the card is organised as four `role=tab` panels — Accounts / Models / Capabilities / Diagnostics. Accounts = pool table + Add account + scheduling controls; Models = desktop catalogue entries plus the local context budget; Capabilities = account refresh interval; Diagnostics = read-only cloud connection, base URL, model count and detection state.
+- **Model card**: the catalogue comes from the desktop configuration; `src/context-budget.ts` keeps its rule — native maximum ≤ 200K always uses that maximum; above 200K defaults to 200K with an option for the model maximum; unknown maximum hides the budget control.
+- **Provenance in the package**: `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `README.en.md`, `RELEASING.md` and `docs/DESIGN.md` are all in the `package.json` `files` whitelist; `npm pack --dry-run --json` verifies the entries.
 
-## Installation and build
+## Install & build
 
-- Runtime: Node `^22.19.0 || >=24.0.0` (measured v26.13.0 locally); the DSH host supplies the peer dependencies.
-- Local development: `npm install` → `npm run typecheck` → `npm test` → `npm run build` → `npm pack --dry-run --json`. This repository has **no lockfile**, so do not use `--frozen-lockfile`.
-- `npm run build` emits `lib/index.js`, `lib/index.d.ts` and `lib/client.js`; `lib/` is gitignored but included in `files`.
-- `0.1.0` was installed into the local DSH Desktop profile via `plugin_manager install_bundle` and HMR-activated: `list_plugins` reported `enabled: true / fiberPhase: active`, and the host `/api/dsh-connect-dumate/status` returned 200. That release exposed the missing settings page and empty model list, so `0.1.1` is the repair and `0.2.0` removes manual entry in favour of automatic sync. As requested, this round **only packages a tarball in the project directory** (`dsh-connect-dumate-0.2.3.tgz`); no host / profile directory is written and the user installs it. A real-host re-test of `0.1.1` / `0.2.0` / `0.2.1` / `0.2.2` / `0.2.3` is still outstanding; see Usage for the post-install checks.
+- Environment: Node `^22.19.0 || >=24.0.0` (tested locally on v26.13.0); host-side peers come from DSH.
+- Local development: `pnpm install` → `npm run typecheck` → `npm test` → `npm run build` → `npm pack --dry-run --json`. The repo is managed with pnpm (`pnpm-lock.yaml` is tracked); install dependencies with `pnpm install --frozen-lockfile`.
+- `npm run build` produces `lib/index.js`, `lib/index.d.ts`, `lib/client.js`; `lib/` is git-ignored but included by `files`.
+- As requested, the plugin is **packaged only in the project directory** and installed by the user; it never writes to host / profile directories. Real-host re-testing of `0.3.0` is pending — verify with the Usage section after installing.
 
 ## Configuration
 
-| Setting | Meaning | Status |
+| Key | Meaning | Status |
 | --- | --- | --- |
-| `DUMATE_BASE_URL` | Local DuMate loopback base, e.g. `http://127.0.0.1:<port>/api/qianfanproxy/v1`; the port varies, never hard-coded | IMPLEMENTED (auto mode derives it from the local runtime config, manual mode overrides it; when unset `stream` returns a Chinese diagnostic and the cache is served) |
-| `DUMATE_INAPP_KEY` | Local `X-Dumate-Inapp-Key` header value; auto mode takes the current env-dump value from `electron.log`, validates it over loopback and writes it into the process environment, memory only, never printed, persisted or echoed | IMPLEMENTED (* see below) |
-| `DUMATE_CONFIG_PATH` | Upstream catalogue path, default `/v3/config` | IMPLEMENTED |
-| `DUMATE_CONFIG_TIMEOUT_MS` | Catalogue GET timeout, default `8000` | IMPLEMENTED |
-| `enabledModelIds` | Enabled model list, explicitly saved by the card to `~/.dsh/dsh-connect-dumate.settings.json`; empty/absent serves the whole catalogue | IMPLEMENTED |
-| `contextBudgets` | Per-model local DSH context budget; only the model-maximum tier is stored, the default/200K tier has no entry | IMPLEMENTED |
-| `DUMATE_PROBE_BASE_URL` | Base URL for the 4 read-only probes; when unset they exit without a request | IMPLEMENTED (probes) |
-| Settings "Connect local DuMate" | No entry needed in auto mode; the manual fallback accepts only loopback http(s) bases and a Key, persisting the public base URL and cached catalogue | IMPLEMENTED (added in 0.1.1, demoted to fallback in 0.2.0) |
-| `cachedModels` / `cachedAt` | Public model metadata from the last successful sync; visible at boot from the first moment, per-entry validation, max 200 entries | IMPLEMENTED (added in 0.1.1, reused by 0.2.0 auto sync) |
-| Automatic port discovery / Inapp Key validation / local account and points sync | Derived read-only from the running desktop app; disabled on non-macOS or when the app is not running | IMPLEMENTED (0.2.0, not re-tested on a real host) |
-| `account` / `credits` / `connection` / `source` | Public snapshot fields of `STATUS` / `CATALOG`; the account carries only login state and placeholder identity, points are a live number, all memory-only | IMPLEMENTED (0.2.0) |
-| Reasoning / output separation and tool calls | `reasoning_content` → `reasoning`, `content` → `text`, `tools` and `tool_calls` round-trip, fragments merged into an SDK `tool-call`, terminal reason mapped from `finish_reason` | IMPLEMENTED (0.2.1, not re-tested on a real host) |
-| Errors not shown as conversation (added 0.2.2) | Missing config / transport failures / upstream HTTP errors (incl. 429 message/code/Retry-After) are reported as standard `finish error` / `aborted`, no assistant text block | IMPLEMENTED (0.2.2, not re-tested on a real host) |
-| Long reasoning not cut off by an 8s timeout (added 0.2.3) | Cancelling a chat stream is driven only by the caller `signal`; the plugin-internal overall timeout timer is removed. `DUMATE_CONFIG_TIMEOUT_MS` still applies only to catalogue discovery GETs | IMPLEMENTED (0.2.3, not re-tested on a real host) |
-
-* `X-Dumate-Inapp-Key` comes from the env dump the desktop app injects into its child processes on each launch (it rotates on restart). This project reads the current value from the log and validates it over loopback; it never decrypts cookies, reads `.cookie-key` or refreshes credentials. Manual entry remains available when auto discovery fails.
+| `accounts` | Cloud account-pool array (`id` / `cookie` / `enabled` / `uid` / `nickname` / `lastUsedAt` / `lastError` / `createdAt`); cookies written in plain text to `~/.dsh/dsh-connect-dumate.settings.json` (mode 0600, ≤50 entries, ≤65536 chars each, deduplicated by last-6 BDUSS tail); public responses carry a redacted projection only | IMPLEMENTED (0.3.0) |
+| `scheduleMode` | Scheduling: `manual` (fixed active account) / `auto` (rotate from the active account); a settings-page option | IMPLEMENTED (0.3.0) |
+| `activeAccountId` | Active account id for manual mode; defaults to the first usable account | IMPLEMENTED (0.3.0) |
+| `enabledModelIds` | Enabled-model list, saved explicitly by the card; only saved selections are offered; absent or empty means no selectable models (the catalogue comes from the desktop configuration) | IMPLEMENTED |
+| `contextBudgets` | Per-model local DSH context budget; only the "model maximum" tier is stored, the default or 200K tier is omitted | IMPLEMENTED |
+| `accountRefreshSeconds` | Account status refresh interval (seconds); tiers `0` (off) / `15` / `30` / `60` / `300`, default `60`; with `0` the Accounts tab still refreshes manually | IMPLEMENTED |
+| `DUMATE_BROWSER_PATH` | Browser executable for built-in login; falls back to Edge / Chrome detection, then the `playwright-core` Chromium | IMPLEMENTED (0.3.0) |
+| `connection` / `source` / `accounts` / `login` | Public snapshot fields of `STATUS` / `CATALOG`: `connection` = `{mode:"cloud",baseUrl,configured,accountCount,activeAccountId}`, `accounts` = public account projection array, `login` = login-flow state (idle/running/success/failed) | IMPLEMENTED (0.3.0) |
+| Reasoning/output separation and tool calls | `reasoning_content` → `reasoning`, `content` → `text`, forwards `tools` and `tool_calls` round-trips, merges fragments into SDK `tool-call`, maps `finish_reason` | IMPLEMENTED (not real-host verified) |
+| Errors are not disguised as chat text | Missing accounts / expired tokens / upstream HTTP errors (incl. 401/429 message/code/Retry-After) are reported as a standard `finish error` / `aborted` | IMPLEMENTED (not real-host verified) |
 
 ## Usage
 
-Install the plugin → open the "DuMate" settings section → by default startup already auto-synced the signed-in local DuMate: the card shows login state and live available points, and the DSH picker has a DuMate group → refresh, tick models and pick 200K or the model maximum in the card → click save, then route by `provider + model id`. If auto discovery is unavailable (non-macOS / app not running / Key unavailable), enter the loopback base URL and Inapp Key in "Connect local DuMate", or click "Auto-sync local DuMate" to retry. `DUMATE_BASE_URL` and `DUMATE_INAPP_KEY` can also be supplied directly in the process environment.
-After the first sync the public catalogue is cached locally, so the picker is populated from the first moment after a host restart; the next auto sync re-reads the Key, so no re-entry is needed for a real conversation. If the host routes have not mounted at startup (404/503), the card retries with backoff instead of showing a permanent load failure. **`0.2.1` / `0.2.2` / `0.2.3` have not been re-tested on a real host**: local evidence, rotated-log scanning and Key validation are covered by offline unit tests, and the account / points / catalogue block by same-scenario isolated rendering. No host directory is written and no real chat completion is issued.
+Install the plugin → open **Settings → Models → DuMate → More settings** → Accounts tab → **Add account** → complete Baidu sign-in in the browser popup → the plugin captures the cookie, adds the account and shows the nickname → choose **Manual pick / Auto rotate** and the active account → Save. The DSH model picker shows a DuMate group; pick an enabled model to chat. The first inference verifies the token against the cloud. Accounts can be disabled / removed; the auto-refresh interval is adjusted on the Capabilities tab (default 60s; off/15/30/60/300). The Diagnostics tab shows read-only cloud connection state. **`0.3.0` has not been re-tested on a real host**: the account pool, token exchange and cloud streaming are covered by offline unit tests; the real login popup and real chat sessions still need verification after install. No host directories are written and no real chat completion is initiated.
 
-## Read-only probes (IMPLEMENTED)
+## Read-only probes (implemented)
 
 | Script | Evidence collected |
 | --- | --- |
-| `scripts/probe-models.mjs` | Historical upstream catalogue shape: 28 models / 16 `cli`, credit multipliers, reasoning tiers, multimodal flags, context/output limits (the live local `/v3/config` returned 404 in 0.2.0) |
-| `scripts/probe-credits.mjs` | Desensitised aggregate shape of point balance and multipliers; no historical number is hard-coded, live quota is read by `src/local-discovery.ts` |
-| `scripts/probe-account.mjs` | Reachability of local credentials (`uin` / nickname replaced by `<uin>` / `<nickname>`); records no point value |
-| `scripts/probe-local-endpoint.mjs` | Read-only reachability / version shape of the local DuMate loopback endpoint (the user-supplied 4th finding is still pending; see `docs/DESIGN.md` §4) |
+| `scripts/probe-models.mjs` | Historical upstream catalogue shape: 28 models / 16 `cli`, credit multipliers, reasoning tiers, multimodal flags, context/output limits |
+| `scripts/probe-credits.mjs` | Redacted aggregate shape of points balance and multipliers; no historical values fixed |
+| `scripts/probe-account.mjs` | Local-credential reachability check (`uin` / nickname shown as `<uin>` / `<nickname>`); no point values recorded |
+| `scripts/probe-local-endpoint.mjs` | Read-only reachability of the local DuMate loopback endpoint / version shape (item 4 of the user evidence still pending, see `docs/DESIGN.md` §4) |
 
-Shared contract: **GET only**, **no token or credential output**, **no credential-refresh calls**, **no file writes**, **uniformly desensitised output**. Node's built-in `fetch` only; the base URL comes from the environment and an unset value exits without contacting anything. `tests/probes.test.ts` checks these contracts statically.
+Common contract: **GET only**, **never prints tokens or credentials**, **never calls credential-refresh endpoints**, **never writes files**, **all output redacted**. Node's built-in `fetch` only; the base URL comes from an environment variable, and the probe exits without doing anything when it is unset. `tests/probes.test.ts` checks this contract statically.
 
 ## Measured data (desensitised)
 
-- The user-supplied upstream `/v3/config`-shaped call returned **200 with 28 models**, including **16 `cli` models**; fields include credit multipliers, context/output limits, reasoning tiers and multimodal flags. The reference implementation keeps only `id/name/tokens` and discards the rest. **These numbers are historical evidence**: in 0.2.0 the live local `/v3/config` and `/v1/models` both returned 404, so the catalogue is read from the runtime config instead.
-- The local DuMate app is signed in: the public projection of `auth.json` keeps only `loginType` / `lastLogin` / `lastSuccessfulLoginAt` / `isActive`, with identity always `<uin>` / `<nickname>`. The historic **7150 points** is stale; a 0.2.0 live `quota_overview` snapshot read `totalPoints=10150`, `usedPoints=0`, available **10150** (re-read at runtime, never hard-coded).
-- Local loopback shape: `http://127.0.0.1:<desk-main-port>/api/qianfanproxy/v1` (the port varies per desktop instance and is never hard-coded). Local read-only evidence found loopback ports 52188 / 52493 / 52894, with the Key validated over `/health`; the runtime XDG `opencode.json` has 43 model keys, filtered to non-chat uses and de-duplicated by id into **16 unique chat model ids**.
-- Note: the supplied evidence note was cut off at "并证实" ("and confirmed"); the 4th finding therefore remains **evidence pending** and is not inferred. 0.2.0 local read-only evidence does not fill that historic gap. Full record: `docs/DESIGN.md` §4.
+- A historical upstream `/v3/config` payload returned **200 with 28 models**, of which **16 were `cli` models**, with credit multipliers, context/output limits, reasoning tiers and multimodal flags. **Those numbers are historical evidence**; it is not the current catalogue size.
+- DuMate sign-in uses the Baidu account system (`login.bce.baidu.com` SMS / account / QR + sub-users), with identity held by `BDUSS` plus `console.bce.baidu.com` session cookies; the user-info endpoint `GET /api/dumate/user/info` returns `{uid,nickname}`.
+- When signed out, both `www.dumate.cn/api/dumate/app/token/get` and `/api/dumate/user/info` return 401 `{"code":10001,"message":"登录已经过期"}` (Chrome evidence). Full record in `docs/DESIGN.md` §4.
 
 ## How it works
 
-`src/index.ts` (host registration, four loopback routes, serial auto sync and catalogue cache, `settingsNs` pinned to the independent row id) → `src/provider.ts` (`LlmAdapter` subclass, reasoning/output separation, tool calls + SSE) → `src/local-discovery.ts` (read-only local account / points / Key / port discovery) → `src/catalog.ts` (full-field catalogue, local runtime config parsing and budget mapping) → `src/context-budget.ts` (200K rule) → `src/settings-store.ts` (five-field closed allowlist + atomic write + patch merge) → `src/connection.ts` (loopback base URL normalisation). In the browser: `src/client.ts` (`inject = ["slots", "locale"]`, locale / keyed slots / settings.section wiring) → `src/model-card.tsx` (account / points block, auto-sync button, connection-form fallback, 4-column compact rows, budget radios, 404/503 backoff retry) → `src/card-state.ts` (draft / budget / explicit-save state machine). `src/credentials.ts` and `src/native-modality.ts` handle redaction and the "Pending verification" rule. Every source file carries the three-field header defined in `docs/DESIGN.md` §5.3.
+`src/index.ts` (host registration, five loopback routes, account-pool assembly, login flow, scheduling, `cloudTicket` selection, pinned `settingsNs`) → `src/provider.ts` (`LlmAdapter` subclass, reasoning/output separation, tool calls and SSE, per-account 401 invalidation) → `src/web-session.ts` (per-account token exchange / user info / public projection, two-domain failover) → `src/login-service.ts` (playwright-core popup login, captures BDUSS + session cookies) → `src/settings-store.ts` (six-field closed whitelist + atomic 0600 write + account dedup) → `src/catalog.ts` (upstream field parsing + budget conversion) → `src/context-budget.ts` (200K rule) → `src/connection.ts` (loopback guard); browser side `src/client.ts` (`inject = ["slots", "locale"]`, locale / keyed slots / settings.models.footer wiring) → `src/model-card.tsx` (Accounts/Models/Capabilities/Diagnostics tabs, 404/503 backoff retry) → `src/card-state.ts` (draft/budget/explicit-save state machine). `src/credentials.ts` and `src/native-modality.ts` handle redaction and the "to verify" stance respectively. All source files carry the three-field headers required by `docs/DESIGN.md` §5.3.
 
-## Repository layout
+## Directory layout
 
 ```text
 .
@@ -107,48 +112,48 @@ Shared contract: **GET only**, **no token or credential output**, **no credentia
 ├── cordis.patch.yml
 ├── src/
 │   ├── index.ts            provider.ts        catalog.ts
-│   ├── local-discovery.ts  credentials.ts    native-modality.ts
-│   ├── card-state.ts       settings-store.ts contract.ts
-│   ├── locale.ts           context-budget.ts client.ts
-│   ├── model-card.tsx      connection.ts     (loopback base URL normalisation)
-├── tests/                  12 *.test.ts files
+│   ├── web-session.ts      login-service.ts   settings-store.ts
+│   ├── card-state.ts       contract.ts        context-budget.ts
+│   ├── locale.ts           client.ts          connection.ts
+│   ├── model-card.tsx      credentials.ts     native-modality.ts
+├── tests/                  14 *.test.ts files
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
-├── lib/                    build output (gitignored)
+├── lib/                    build output (git-ignored)
 └── .gitignore
 ```
 
 ## Acknowledgements
 
-This project stands on the open-source work below, grouped by the nature of what was borrowed, plus the implementation references added in this round. The complete inventory and licence obligations live in `THIRD_PARTY_NOTICES.md`; this section is equally complete in both languages.
+This project builds on the following open-source work, split into two categories plus the implementation references; the full list and licence obligations live in `THIRD_PARTY_NOTICES.md`. The Chinese README is equally complete.
 
 ### Reference for the connection core
 
-- **`dsh-dumate-connect`** (MIT, Copyright (c) Corrine Hu) — the connection core for bringing the DuMate desktop app into DSH: local credential handling and provider registration. The repository is not public / its link is unverified (measured 404), so no unverified URL is cited.
-- **`dumate2api`** (MIT, Copyright (c) 2026 dumate2api contributors) — https://github.com/wearetheone777/dumate2api : the shape of a DuMate backend gateway exposing OpenAI / Anthropic / Google protocols and starting the backend without a GUI.
-- **`corrinehu/dsh-workbuddy-connect`** (MIT, Copyright (c) 2026 Corrine Hu) — the user-designated implementation reference for the connection core; repository not public / link unverified (measured 404), no URL invented.
-- Together they define the evidence boundary of the "connection core": local loopback proxy, upstream model catalogue, read-only credentials.
+- **`dsh-dumate-connect`** (MIT, Copyright (c) Corrine Hu) — connection core for bringing the DuMate desktop app into DSH, local credentials and provider registration. The repository is not public / the link is unverified (404 in practice), so no unverified URL is cited.
+- **`dumate2api`** (MIT, Copyright (c) 2026 dumate2api contributors) — https://github.com/wearetheone777/dumate2api : endpoint shape of the DuMate-to-OpenAI/Anthropic/Google gateway; `0.3.0` references its `src/web-pool.js`, `src/login-browser.js` and `src/accounts.js` (`db5c434`) for cloud token exchange, browser-login cookie capture and account-cookie persistence respectively.
+- **`corrinehu/dsh-workbuddy-connect`** (MIT, Copyright (c) 2026 Corrine Hu) — user-specified implementation reference for the connection core; the repository is not public / the link is unverified (404 in practice), so no URL is fabricated.
+- Together these define the connection-core evidence scope: cloud inference gateway, token-exchange protocol, browser login and read-only credentials.
 
 ### Baseline for the plugin appearance and structure
 
-- **`dsh-connect-trae`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-connect-trae : plugin directory skeleton, host registration flow, model-management card, bilingual READMEs and release-document organisation.
-- **`dsh-subagent-default-model`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-subagent-default-model : reference for subagent default-model settings and model metadata presentation.
-- **`dingminhua/dsh-connect-workbuddy`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-connect-workbuddy : the user-designated appearance baseline; per-model `contextBudgets`, the `Math.min` clamp in `effectiveContextBudget`, 404/503 backoff retry and the `fieldset` radio layout also follow its installed version. Its own `THIRD_PARTY_NOTICES.md` lists `dsh-connect-trae` as the appearance baseline, so the "trae presentation" aligns through that chain.
-- **`dsh-connect-doubao`** (MIT, Copyright (c) 2026 Wahwayhale) — https://github.com/Wahwayhale/dsh-connect-doubao : corroborating source for the loopback route guards and plugin-owned settings-file pattern cited by `src/index.ts` / `src/settings-store.ts`; registered here because the source headers cite it.
-- Together they define how the plugin looks and is laid out: client wiring, card fields and local budget controls, configuration layering, documentation skeleton.
+- **`dsh-connect-trae`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-connect-trae : plugin directory skeleton, host registration flow, model management card, bilingual README and release-doc organisation.
+- **`dsh-subagent-default-model`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-subagent-default-model : reference for subagent default model settings and model metadata presentation.
+- **`dingminhua/dsh-connect-workbuddy`** (MIT, Copyright (c) 2026 LaoDing) — https://github.com/dingminhua/dsh-connect-workbuddy : user-specified appearance baseline; per-model `contextBudgets`, `Math.min` clamping in `effectiveContextBudget`, 404/503 backoff retry and the `fieldset` radio layout are also referenced from its installed version; its `THIRD_PARTY_NOTICES.md` lists `dsh-connect-trae` as its appearance baseline, so the "trae look" is aligned through that chain.
+- **`dsh-connect-doubao`** (MIT, Copyright (c) 2026 Wahwayhale) — https://github.com/Wahwayhale/dsh-connect-doubao : corroborating source for the loopback route guard and the plugin-owned settings-file writes cited by `src/index.ts` / `src/settings-store.ts`; registered because those source headers cite it.
+- Together these four define how the plugin looks and is laid out: client wiring, card fields and local budget controls, configuration layering, documentation skeleton.
 
-### Note
+### Notes
 
-- **`dsh-codex-connect`** (Apache License 2.0) — https://github.com/franksong2702/dsh-codex-connect : its DSH plugin structure and provider-registration ideas reach this project **indirectly**, via `dsh-dumate-connect`. It is the only non-MIT reference. No source was copied or modified; Apache-2.0 §4 is nevertheless discharged separately in `THIRD_PARTY_NOTICES.md` §3: notices retained, NOTICE explained, changes declared (none), patents and trademarks not diminished.
-- These acknowledgements record provenance, not endorsement. This project bundles no source or binary from any of them.
+- **`dsh-codex-connect`** (Apache License 2.0) — https://github.com/franksong2702/dsh-codex-connect : **indirectly referenced** via `dsh-dumate-connect` for DSH plugin structure and provider registration; the only non-MIT reference. This project does not copy or modify its source, and still complies with Apache-2.0 §4 separately in `THIRD_PARTY_NOTICES.md` section 3: retained notices, NOTICE statement, no-modification statement, no patent/trademark dilution.
+- Acknowledgements are provenance facts, not endorsements; this project packages none of the above projects' source or binaries.
 
 ## Third-party open-source dependencies
 
-- Runtime peers: `@deepseek-ai/dsh-llm` and `@deepseek-ai/schemastery` (actually imported by `src/index.ts` / `src/provider.ts`), `react` (`src/model-card.tsx`); plus declared host peers `@deepseek-ai/cordis`, `@deepseek-ai/dsh-host-webserver` (optional), `@deepseek-ai/dsh-llm-pi-ai`, `@earendil-works/pi-ai`.
-- Development/build: `typescript` 5.9.3, `tsdown` 0.22.2, `vitest` 4.1.8, `@types/node` 22.20.0, `@types/react` 18.3.31, and pinned local versions of the peers above for typecheck/test.
-- The 4 probes use only Node built-ins and have no third-party dependencies. Each dependency ships its own licence in its npm package; reference projects and licences are recorded in `THIRD_PARTY_NOTICES.md`.
+- Runtime: `playwright-core` (built-in login in `src/login-service.ts`, installed with the npm package), `@deepseek-ai/dsh-llm`, `@deepseek-ai/schemastery` (imported by `src/index.ts` / `src/provider.ts`), `react` (`src/model-card.tsx`); plus host peers `@deepseek-ai/cordis`, `@deepseek-ai/dsh-host-webserver` (optional), `@deepseek-ai/dsh-llm-pi-ai`, `@earendil-works/pi-ai`.
+- Development/build: `typescript` 5.9.3, `tsdown` 0.22.2, `vitest` 4.1.8, `@types/node` 22.20.0, `@types/react` 18.3.31, plus the exact local peer versions for typecheck/test.
+- The 4 probes use only Node built-ins. Each dependency carries its own licence through its npm package; references and licences are consolidated in `THIRD_PARTY_NOTICES.md`.
 
-## License
+## Licence
 
 This project is released under the **MIT License**, `Copyright (c) 2026 dannio`; full text in `LICENSE`.
-Third-party licences and the Apache-2.0 §4 obligations are in `THIRD_PARTY_NOTICES.md`; both ship with the package.
+Third-party licence obligations and the Apache-2.0 §4 statement are in `THIRD_PARTY_NOTICES.md`; both ship with the package.

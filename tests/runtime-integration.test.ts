@@ -1,7 +1,8 @@
 /**
  * 参考了谁：无第三方参考实现
- * 参考了什么：@deepseek-ai/dsh-llm 的 LlmRuntime / BlockAssembler / 消息构造器声明，以及本机 DuMate 网关的 OpenAI 兼容 wire 形态
- * 改动了什么：经真实 LlmRuntime 的注册、投影与流入口，验证宿主把 tools 与工具历史交给 DuMate adapter，且 SDK 把流式响应组装为分离的推理/正文/工具调用块；不触碰真实宿主、网络或凭据。
+ * 参考了什么：@deepseek-ai/dsh-llm 的 LlmRuntime / BlockAssembler / 消息构造器声明，以及 DuMate 云端的 OpenAI 兼容 wire 形态
+ * 改动了什么：经真实 LlmRuntime 的注册、投影与流入口，验证云端取票后宿主把 tools 与工具历史交给 DuMate adapter，
+ *             且 SDK 把流式响应组装为分离的推理/正文/工具调用块；不触碰真实宿主、网络或凭据。
  */
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
@@ -15,7 +16,8 @@ import {
   createDeveloperMessage,
 } from "@deepseek-ai/dsh-llm";
 import { Context } from "@deepseek-ai/cordis";
-import { DumateAdapter, DUMATE_BASE_URL_ENV, DUMATE_INAPP_KEY_ENV } from "../src/provider";
+import { DumateAdapter } from "../src/provider";
+import { CLOUD_MODEL } from "../src/contract";
 import type { GenerateOptions } from "@deepseek-ai/dsh-llm";
 
 const EOL = String.fromCharCode(10);
@@ -39,14 +41,6 @@ function sseResponse(events: readonly string[]): Response {
   return { ok: true, status: 200, body } as unknown as Response;
 }
 
-function envImpl(): (name: string) => string | undefined {
-  const values: Record<string, string> = {
-    [DUMATE_BASE_URL_ENV]: "http://127.0.0.1:1234/api/qianfanproxy/v1",
-    [DUMATE_INAPP_KEY_ENV]: "SECRET_VALUE",
-  };
-  return (name: string) => values[name];
-}
-
 interface Fixture {
   runtime: LlmRuntime;
   fetchImpl: ReturnType<typeof vi.fn>;
@@ -57,7 +51,10 @@ let active: Fixture | null = null;
 
 function use(events: readonly string[]): Fixture {
   const fetchImpl = vi.fn(async () => sseResponse(events));
-  const adapter = new DumateAdapter({ env: envImpl(), fetchImpl: fetchImpl as unknown as typeof fetch });
+  const adapter = new DumateAdapter({
+    cloudTicket: async () => ({ accountId: "acc-1", token: "SECRET_VALUE" }),
+    fetchImpl: fetchImpl as unknown as typeof fetch,
+  });
   const runtime = new LlmRuntime(new Context());
   const release = runtime.registerAdapter(["dumate"], adapter);
   active = { runtime, fetchImpl, release };
@@ -101,7 +98,7 @@ function user(text: string) {
   return createUserMessage({ content: [{ type: "text", text }], source: { kind: "user" } });
 }
 
-describe("DuMate adapter through real LlmRuntime", () => {
+describe("DuMate cloud adapter through real LlmRuntime", () => {
   it("exposes the dumate provider and forwards tools + rendered system prompt on the wire", async () => {
     const f = use([
       sse({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }),
@@ -110,7 +107,7 @@ describe("DuMate adapter through real LlmRuntime", () => {
     expect(f.runtime.listProviders()).toEqual([{ id: "dumate", name: "DuMate" }]);
     const { assembler } = await collect(f.runtime, {
       provider: "dumate",
-      model: "ernie-cli-x",
+      model: CLOUD_MODEL,
       system: "RENDERED SYSTEM",
       messages: [createSystemMessage("SYS"), user("list files")],
       tools: [readFileTool],
@@ -123,7 +120,10 @@ describe("DuMate adapter through real LlmRuntime", () => {
     expect(body.messages[0]).toEqual({ role: "system", content: "RENDERED SYSTEM" });
     expect(body.messages[1]).toEqual({ role: "system", content: "SYS" });
     expect(body.messages[2]).toEqual({ role: "user", content: "list files" });
-    expect(headersOf(f.fetchImpl)["X-Dumate-Inapp-Key"]).toBe("SECRET_VALUE");
+    expect(headersOf(f.fetchImpl).Authorization).toBe("Bearer SECRET_VALUE");
+    expect(headersOf(f.fetchImpl)["X-Dumate-Client-Type"]).toBe("web");
+    expect(headersOf(f.fetchImpl)["X-Dumate-Account-Id"]).toBe("global");
+    expect(headersOf(f.fetchImpl)["X-Dumate-Inapp-Key"]).toBeUndefined();
     expect(assembler.finish).toEqual({ kind: "stop" });
   });
 
@@ -139,7 +139,7 @@ describe("DuMate adapter through real LlmRuntime", () => {
     ]);
     const { chunks, assembler } = await collect(f.runtime, {
       provider: "dumate",
-      model: "ernie-cli-x",
+      model: CLOUD_MODEL,
       messages: [user("read a.txt")],
       tools: [readFileTool],
       maxTokens: 256,
@@ -154,7 +154,7 @@ describe("DuMate adapter through real LlmRuntime", () => {
     const types = chunks.map((c) => c.type);
     expect(types.indexOf("usage")).toBeLessThan(types.lastIndexOf("finish"));
     expect(types.at(-1)).toBe("finish");
-    const message = assembler.message({ provider: "dumate", model: "ernie-cli-x" });
+    const message = assembler.message({ provider: "dumate", model: CLOUD_MODEL });
     expect(message.role).toBe("assistant");
     expect(message.content).toEqual(assembler.blocks());
     expect(bodyOf(f.fetchImpl).max_tokens).toBe(256);
@@ -170,7 +170,7 @@ describe("DuMate adapter through real LlmRuntime", () => {
         { type: "reasoning", text: "thinking" },
         { type: "tool-call", id: ToolCallId("call_1"), name: "read_file", arguments: ARGS },
       ],
-      source: { provider: "dumate", model: "ernie-cli-x" },
+      source: { provider: "dumate", model: CLOUD_MODEL },
     });
     const messages = [
       createSystemMessage("SYS"),
@@ -180,7 +180,7 @@ describe("DuMate adapter through real LlmRuntime", () => {
       createDeveloperMessage({ content: [{ type: "text", text: "DEV HINT" }], source: { kind: "user" } }),
       user("summarize"),
     ];
-    await collect(f.runtime, { provider: "dumate", model: "ernie-cli-x", messages, tools: [readFileTool] } as GenerateOptions);
+    await collect(f.runtime, { provider: "dumate", model: CLOUD_MODEL, messages, tools: [readFileTool] } as GenerateOptions);
     const body = bodyOf(f.fetchImpl);
     expect(body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool", "user"]);
     expect(body.messages.some((m: any) => m.content === "DEV HINT")).toBe(false);
@@ -202,7 +202,7 @@ describe("DuMate adapter through real LlmRuntime", () => {
     ]);
     const { assembler } = await collect(f.runtime, {
       provider: "dumate",
-      model: "ernie-cli-x",
+      model: CLOUD_MODEL,
       messages: [user("hi")],
     } as GenerateOptions);
     expect(assembler.finish).toEqual({ kind: "error", failure: { message: "quota exceeded", code: "QUOTA" } });
