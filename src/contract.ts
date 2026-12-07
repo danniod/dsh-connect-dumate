@@ -13,6 +13,7 @@ export const PLUGIN_NAME = "DuMate";
 export const DUMATE_PROVIDER = "dumate";
 export const SETTINGS_NAMESPACE = CORDIS_ROW_ID;
 
+export const POINTS_ROUTE = "/api/dsh-connect-dumate/points";
 export const CATALOG_ROUTE = "/api/dsh-connect-dumate/catalog";
 export const STATUS_ROUTE = "/api/dsh-connect-dumate/status";
 export const SAVE_ROUTE = "/api/dsh-connect-dumate/save";
@@ -67,6 +68,8 @@ export interface DumateCatalogSnapshot {
 
 /** 云端账号（内部形态，含 Cookie）：只落盘到插件设置文件（mode 0600），任何路由响应都不回显。 */
 export interface CloudAccount {
+  consoleCookieVerified?: true;
+  autoCheckIn?: boolean;
   id: string;
   cookie: string;
   enabled: boolean;
@@ -78,7 +81,11 @@ export interface CloudAccount {
 }
 
 /** 云端账号的公开投影：不含 Cookie，身份在未能读取时使用占位符。 */
+export type DrawResult = { kind: "points"; points: number } | { kind: "prize"; name: string } | { kind: "skipped" | "unconfirmed" | "loginRequired" | "statusUnavailable" };
+
 export interface CloudAccountPublic {
+  lastDraw?: DrawResult;
+  autoCheckIn?: boolean;
   id: string;
   enabled: boolean;
   uid: string;
@@ -178,4 +185,25 @@ export interface CardCopy {
   noAccounts: string;
   lastUsed: string;
   columnAccount: string;
+  checkInNow: string;
+  checkingIn: string;
+  checkedIn: string;
+  drawPoints: string;
+  drawPrize: string;
+  drawSkipped: string;
+  drawLoginRequired: string;
+  drawStatusUnavailable: string;
+  drawUnconfirmed: string;
+  checkInFailed: string;
+  autoCheckIn: string;
+  autoSaveFailed: string;
+  viewPoints: string;
+  refreshPoints: string;
+  pointsBalance: string;
+  pointsRecords: string;
+  pointsScope: string;
+  pointsLoading: string;
+  pointsFailed: string;
+  pointsUnknown: string;
+  pointsEmpty: string;
 }

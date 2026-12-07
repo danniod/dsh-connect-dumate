@@ -12,14 +12,22 @@
 - **调度模式**：设置页配置「手动选号 / 自动轮询」。手动模式固定使用活跃账号；自动模式从活跃账号起轮询可用账号。
 - **模型目录**：读取最近更新的有效桌面 profile 的 `opencode.json → provider.QianfanPersonalQuota.models`，仅采用文本输出模型的元数据；配置缺失时回退 `model-text`，模型 tab 展示候选项；目录不代表云端调用权限。
 
-云端传输参考 [dumate2api 的 web-pool.js / login-browser.js / accounts.js（MIT）](https://github.com/wearetheone777/dumate2api/blob/db5c43483334618139464cc467bd28cf7a678004/)，独立实现；Cookie 管理与账号池落地在插件自有设置文件，与 dumate2api 不共享数据。
+云端传输参考 [dumate2api 的 web-pool.js / login-browser.js / accounts.js / dumate-web.js（MIT）](https://github.com/wearetheone777/dumate2api/blob/db5c43483334618139464cc467bd28cf7a678004/)，独立实现；Cookie 管理与账号池落地在插件自有设置文件，与 dumate2api 不共享数据。
+
+### 积分与签到
+
+在账号面板按账号查询官方余额和近 30 日流水（发放、消耗各取最新一页，最多各 50 条）。余额为 0 与余额未知分别显示；不根据余额差推算流水。自动签到默认关闭，需逐账号开启，只有宿主运行且账号启用时才会执行。手动与自动签到都会使用可用的免费抽奖次数；账号面板按账号显示最近抽到的积分（包括 0），并区分跳过、非积分奖品和结果未确认。每个账号按北京时间每天最多抽一次，插件不会代领实物奖品。
+
+- 签到成功但抽奖需要登录：未抽奖。通过「添加账号」重新登录，再点「立即签到」。
+- 暂时无法查询剩余次数：未抽奖。稍后点「立即签到」重试。
+- 抽奖结果未确认（包括旧记录）：无法判断是否消耗了机会。当天不会自动重抽，可前往官方页面检查剩余次数。
 
 ## 项目定位与现状
 
 本项目是一个 DSH 连接插件：把 DuMate 云端模型接入 DSH 的模型选择器；账号页维护云端账号池，模型卡片展示桌面目录中的模型与本地上下文预算。
 
-- **已实现**：`src/` 下 16 个源文件、14 个测试文件（97 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度）。
-- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池由 typecheck、97 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
+- **已实现**：`src/` 下 20 个源文件、17 个测试文件（157 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复。
+- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池与 `0.3.1` 积分签到由 typecheck、157 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
 - **已实现（协议）**：`src/provider.ts` 把 `reasoning_content` / `reasoning` / `reasoning_text` 映射为独立 `reasoning` 块、把 `content` 映射为 `text` 块，转发 `tools`、`assistant.tool_calls` 与 `tool.tool_call_id`，并把分片 `delta.tool_calls` 合并为 SDK `tool-call` 块；`finish_reason` 分别映射 `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`，usage 在终止 finish 之前派发；缺账号 / token 失效 / 上游 HTTP 错误以标准 `finish {kind:"error"|"aborted", failure}` 上报，不伪装成助手正文。
 - **规划中／未实现**：多模态能力核实、图片输入、自动续跑、DSML、CLI、多模型目录。这些能力不宣称可用。
 
@@ -32,8 +40,8 @@
 | `docs/DESIGN.md` | 设计事实、脱敏实测数据、§5.3 源文件头标注规范与逐文件归属表 |
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | 依赖、类型检查、构建与测试配置 |
 | `cordis.patch.yml` | 宿主 bundle 的最小 insert 装配 |
-| `src/` | 插件实现：宿主入口、provider、账号池换票、浏览器登录、目录、上下文预算、设置存储、client 装配、模型卡片、文案 |
-| `tests/` | 97 个用例：账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、四条宿主路由与护栏、缓存目录首刻可见、客户端运行时 inject、探针静态契约 |
+| `src/` | 插件实现：宿主入口、provider、账号池换票、浏览器登录、目录、上下文预算、设置存储、client 装配、模型卡片、文案、积分查询与签到抽奖 |
+| `tests/` | 157 个用例：账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、六条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、抽奖防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 |
 | `scripts/probe-*.mjs` | 4 个只读探针（不打印 token、不刷新凭据、不写入） |
 | `.gitignore` | 忽略 `node_modules`、`lib/`、凭据与日志 |
 
@@ -67,6 +75,8 @@
 | `accountRefreshSeconds` | 账号状态主动刷新间隔（秒）；下拉档位 `0`（关闭）/ `15` / `30` / `60` / `300`，缺省 `60`；`0` 关闭轮询后账号页仍可手动刷新 | 已实现 |
 | `DUMATE_BROWSER_PATH` | 内置登录使用的浏览器可执行文件路径；缺省依次探测 Edge / Chrome，最后回退 `playwright-core` 自带 Chromium | 已实现（0.3.0） |
 | `connection` / `source` / `accounts` / `login` | `STATUS` / `CATALOG` 的公开快照字段：`connection` 为 `{mode:"cloud",baseUrl,configured,accountCount,activeAccountId}`，`accounts` 为账号公开投影数组，`login` 为登录流程状态（idle/running/success/failed） | 已实现（0.3.0） |
+| `autoCheckIn` | 账号级配置项：是否对该账号启用每日自动签到（含免费抽奖），默认关闭；仅宿主运行时且账号启用时执行，按北京时间每天一次 | 已实现（0.3.1） |
+| `lastDraw` / 积分路由 | 账号公开投影的 `lastDraw` 为最近抽奖结果（积分数量 / 非积分奖品 / 跳过 / 未确认 / 需登录 / 状态不可用）；`POINTS_ROUTE` 按账号查询官方余额与近 30 日流水（发放、消耗各取最新一页，最多各 50 条） | 已实现（0.3.1） |
 | 思考 / 输出分离与工具调用 | `reasoning_content` → `reasoning`、`content` → `text`，转发 `tools` 与 `tool_calls` 往返，分片合并为 SDK `tool-call`，按 `finish_reason` 映射终止原因 | 已实现（未真实宿主复测） |
 | 错误不以对话呈现 | 缺账号 / token 失效 / 上游 HTTP 错误（含 401/429 的 message/code/Retry-After）以标准 `finish error` / `aborted` 上报，不生成助手正文块 | 已实现（未真实宿主复测） |
 
@@ -116,7 +126,9 @@
 │   ├── card-state.ts       contract.ts        context-budget.ts
 │   ├── locale.ts           client.ts          connection.ts
 │   ├── model-card.tsx      credentials.ts     native-modality.ts
-├── tests/                  14 个 *.test.ts
+│   ├── desktop-catalog.ts  model-style.ts     points-api.ts
+│   ├── points-service.ts
+├── tests/                  17 个 *.test.ts
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
 ├── lib/                    构建产物（被 .gitignore 忽略）
@@ -130,7 +142,7 @@
 ### 连接内核的参照
 
 - **`dsh-dumate-connect`**（MIT，Copyright (c) Corrine Hu）—— DuMate 桌面端接入 DSH 的连接内核、本机凭据与 provider 注册思路。该仓库未公开／链接未核实（实测 404），故不引用未核实 URL。
-- **`dumate2api`**（MIT，Copyright (c) 2026 dumate2api contributors）—— https://github.com/wearetheone777/dumate2api ：DuMate 后端到 OpenAI / Anthropic / Google 三协议网关的端点形态；`0.3.0` 的云端换票、浏览器登录抓 Cookie、账号 Cookie 落盘分别参考其 `src/web-pool.js`、`src/login-browser.js`、`src/accounts.js`（`db5c434`）。
+- **`dumate2api`**（MIT，Copyright (c) 2026 dumate2api contributors）—— https://github.com/wearetheone777/dumate2api ：DuMate 后端到 OpenAI / Anthropic / Google 三协议网关的端点形态；`0.3.0` 的云端换票、浏览器登录抓 Cookie、账号 Cookie 落盘分别参考其 `src/web-pool.js`、`src/login-browser.js`、`src/accounts.js`（`db5c434`）；`0.3.1` 的积分余额/流水/签到接口参考其 `src/dumate-web.js`（`db5c434`）。
 - **`corrinehu/dsh-workbuddy-connect`**（MIT，Copyright (c) 2026 Corrine Hu）—— 用户指定的连接内核实现参照；仓库未公开／链接未核实（实测 404），不编造 URL。
 - 三者共同决定了「连接内核」这一侧的取证范围：云端推理网关、token 换发协议、浏览器登录与凭据只读。
 

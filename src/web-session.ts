@@ -89,7 +89,7 @@ export function createCloudTokenPool(fetchImpl: typeof fetch = fetch): CloudToke
     return created;
   };
 
-  const exchange = async (account: CloudAccount): Promise<string | undefined> => {
+  const exchange = async (account: CloudAccount, runtime: AccountRuntime): Promise<string | undefined> => {
     let last: Response | undefined;
     for (const host of WEB_HOSTS) {
       const response = await fetchWithCookie(fetchImpl, host, TOKEN_PATH, account.cookie);
@@ -107,7 +107,8 @@ export function createCloudTokenPool(fetchImpl: typeof fetch = fetch): CloudToke
         parsed = undefined;
       }
       if (parsed !== undefined) {
-        runtimeOf(account.id).cached = parsed;
+        if (runtimes.get(account.id) !== runtime) return undefined;
+        runtime.cached = parsed;
         return parsed.token;
       }
       last = response;
@@ -123,15 +124,14 @@ export function createCloudTokenPool(fetchImpl: typeof fetch = fetch): CloudToke
         return runtime.cached.token;
       }
       if (runtime.inflight !== null) return runtime.inflight;
-      const pending = exchange(account).finally(() => { runtime.inflight = null; });
+      const pending = exchange(account, runtime).finally(() => { runtime.inflight = null; });
       runtime.inflight = pending;
       const token = await pending;
       if (token === undefined) runtime.cached = null;
       return token;
     },
     invalidate(id: string): void {
-      const runtime = runtimes.get(id);
-      if (runtime) runtime.cached = null;
+      runtimes.delete(id);
     },
     async readUserInfo(account: CloudAccount): Promise<WebUserInfo | undefined> {
       for (const host of WEB_HOSTS) {
@@ -161,6 +161,7 @@ export function createCloudTokenPool(fetchImpl: typeof fetch = fetch): CloudToke
       return {
         id: account.id,
         enabled: account.enabled,
+        ...(account.autoCheckIn === true ? { autoCheckIn: true } : {}),
         uid: account.uid ?? "<uid>",
         nickname: account.nickname ?? "<nickname>",
         lastUsedAt: account.lastUsedAt ?? null,

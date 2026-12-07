@@ -8,11 +8,11 @@
  */
 import React from "react";
 import {
-  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, DUMATE_PROVIDER,
+  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, POINTS_ROUTE, LOGIN_ROUTE, DUMATE_PROVIDER,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
   SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
-  type CardCopy, type DumateCatalogSnapshot, type SettingsPanel,
+  type DrawResult, type CardCopy, type DumateCatalogSnapshot, type SettingsPanel,
   type CloudAccountPublic, type CloudLoginState, type CloudConnectionSnapshot, type ScheduleMode,
 } from "./contract";
 import {
@@ -24,12 +24,28 @@ import {
   sameBudgets, type CardState, type RouteReply,
 } from "./card-state";
 
+type PointsView = { id: string } & (
+  | { phase: "loading" | "error" }
+  | { phase: "ready"; balance: number | null; records: { time: string; description: string; amount: number }[] | null }
+);
+
 export interface CardInjected {
   t: (key: keyof CardCopy) => string;
   settingsScope?: {
     getSnapshot(): { value?: unknown };
     subscribe(listener: () => void): () => void;
   };
+}
+
+function drawLabel(draw: DrawResult, t: CardInjected["t"]): string {
+  switch (draw.kind) {
+    case "points": return Number.isFinite(draw.points) ? t("drawPoints").replace("{points}", String(draw.points)) : t("drawUnconfirmed");
+    case "prize": return typeof draw.name === "string" && draw.name ? t("drawPrize") + draw.name : t("drawUnconfirmed");
+    case "loginRequired": return t("drawLoginRequired");
+    case "statusUnavailable": return t("drawStatusUnavailable");
+    case "skipped": return t("drawSkipped");
+    default: return t("drawUnconfirmed");
+  }
 }
 
 function fieldOf(value: unknown, key: string): unknown {
@@ -84,31 +100,6 @@ function formatTime(value: number | null): string {
   try { return new Date(value).toLocaleString(); } catch { return "—"; }
 }
 
-const tableStyle: React.CSSProperties = { width: "100%", borderCollapse: "collapse" };
-const boxStyle: React.CSSProperties = {
-  display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.5rem",
-  border: "1px solid currentColor", borderRadius: "6px", padding: "0.5rem", margin: "0 0 0.75rem",
-};
-const rowStyle: React.CSSProperties = {
-  display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.5rem",
-};
-const fieldTitleStyle: React.CSSProperties = { flexBasis: "100%", margin: 0, fontSize: "1rem" };
-const hintStyle: React.CSSProperties = { flexBasis: "100%", opacity: 0.8 };
-const labelStyle: React.CSSProperties = {
-  display: "inline-flex", alignItems: "center", gap: "0.25rem", whiteSpace: "nowrap",
-};
-const selectStyle: React.CSSProperties = { maxWidth: "100%" };
-const tablistStyle: React.CSSProperties = {
-  display: "flex", flexWrap: "wrap", gap: "0.25rem",
-  borderBottom: "1px solid currentColor", margin: "0.5rem 0 0.75rem",
-};
-const tabStyle = (active: boolean): React.CSSProperties => ({
-  padding: "0.35rem 0.75rem", cursor: "pointer",
-  border: "1px solid currentColor", borderBottom: active ? "2px solid currentColor" : "1px solid transparent",
-  borderRadius: "6px 6px 0 0", background: active ? "rgba(127,127,127,0.15)" : "transparent",
-  fontWeight: active ? 700 : 400,
-});
-
 const PANELS: readonly SettingsPanel[] = ["accounts", "models", "capabilities", "diagnostics"];
 const PANEL_KEY: Record<SettingsPanel, keyof CardCopy> = {
   accounts: "tabAccounts",
@@ -137,6 +128,12 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const [savedSchedule, setSavedSchedule] = React.useState<ScheduleMode>("manual");
   const [activeAccountId, setActiveAccountId] = React.useState<string>("");
   const [connectNotice, setConnectNotice] = React.useState<string | null>(null);
+  const [points, setPoints] = React.useState<PointsView | null>(null);
+  const pointsRequest = React.useRef(0);
+  const [checkIns, setCheckIns] = React.useState<Record<string, "checkingIn" | "checkedIn" | "checkInFailed">>({});
+  const [autoSaving, setAutoSaving] = React.useState<string | null>(null);
+  const [autoError, setAutoError] = React.useState<string | null>(null);
+  const autoRevision = React.useRef(0);
   const retryDelay = React.useRef(STATUS_RETRY_BASE_MS);
   const retryTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const disposed = React.useRef(false);
@@ -144,6 +141,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const detectRef = React.useRef<() => Promise<void>>(async () => {});
 
   React.useEffect(() => () => {
+    pointsRequest.current++;
     disposed.current = true;
     if (retryTimer.current !== null) clearTimeout(retryTimer.current);
   }, []);
@@ -183,6 +181,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   }, [savedRefresh, savedSchedule]);
 
   const load = React.useCallback(async () => {
+    const revision = autoRevision.current;
     setBusy(true);
     setError(null);
     try {
@@ -204,7 +203,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
       const status = (await statusResponse.json()) as Record<string, unknown>;
       const ids = snapshot.models.map((model) => model.id);
       setCatalog(snapshot);
-      applyStatus(status, ids);
+      if (revision === autoRevision.current) applyStatus(status, ids);
       if (retryTimer.current !== null) { clearTimeout(retryTimer.current); retryTimer.current = null; }
       retryDelay.current = STATUS_RETRY_BASE_MS;
       setRetrying(false);
@@ -219,12 +218,13 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
 
   /** 立即刷新：只重新拉取账号池/登录等公开状态，不动模型草稿。 */
   const refreshAccounts = React.useCallback(async () => {
+    const revision = autoRevision.current;
     setDetecting(true);
     try {
       const response = await fetch(STATUS_ROUTE, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
       if (!response.ok) throw new Error("HTTP " + response.status);
       const status = (await response.json()) as Record<string, unknown>;
-      applyStatus(status, catalog?.models.map((m) => m.id) ?? state.saved);
+      if (revision === autoRevision.current) applyStatus(status, catalog?.models.map((m) => m.id) ?? state.saved);
     } catch {
       setError(t("error"));
     } finally {
@@ -403,68 +403,108 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     }
   }, [t, load]);
 
+  async function saveAutoCheckIn(id: string, enabled: boolean) {
+    setAutoSaving(id);
+    setAutoError(null);
+    try {
+      const response = await fetch(CONNECT_ROUTE, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ setAutoCheckIn: true, id, enabled }),
+      });
+      if (!response.ok || (await response.json()).ok !== true) throw new Error("setAutoCheckIn rejected");
+      autoRevision.current++;
+      setAccounts(previous => previous.map(account => account.id === id ? { ...account, autoCheckIn: enabled } : account));
+    } catch {
+      setAutoError(id);
+    } finally {
+      setAutoSaving(null);
+    }
+  }
+
+  async function checkInNow(id: string) {
+    setCheckIns(prev => ({ ...prev, [id]: "checkingIn" }));
+    try {
+      const response = await fetch(CONNECT_ROUTE, {
+        method: "POST", headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ checkInNow: true, id }),
+      });
+      const result = await response.json();
+      if (!response.ok || result.ok !== true) throw new Error("check-in failed");
+      autoRevision.current++;
+      setAccounts(previous => previous.map(account => account.id === id
+        ? { ...account, lastDraw: result.draw ?? { kind: "unconfirmed" } } : account));
+      setCheckIns(prev => ({ ...prev, [id]: "checkedIn" }));
+    } catch {
+      setCheckIns(prev => ({ ...prev, [id]: "checkInFailed" }));
+    }
+  }
+
+  async function readPoints(id: string) {
+    const request = ++pointsRequest.current;
+    setPoints({ id, phase: "loading" });
+    try {
+      const response = await fetch(POINTS_ROUTE + "?accountId=" + encodeURIComponent(id), { method: "GET", cache: "no-store" });
+      if (!response.ok) throw new Error("points request failed");
+      const detail = await response.json();
+      if (detail.ok !== true) throw new Error("points rejected");
+      if (request === pointsRequest.current) setPoints({ id, phase: "ready", balance: detail.balance ?? null, records: detail.records ?? null });
+    } catch {
+      if (request === pointsRequest.current) setPoints({ id, phase: "error" });
+    }
+  }
+
+  const pointsAccount = accounts.find(account => account.id === points?.id);
   const statusLabel = error ?? (retrying ? t("retrying") : allDirty ? t("dirty") : t("clean"));
   const models = catalog?.models ?? [];
   const modeLabel = connection?.mode === "cloud" ? "cloud" : t("unconfigured");
 
   const accountsPanel = (
     <div role="tabpanel" id={"dumate-panel-accounts"} aria-labelledby={"dumate-tab-accounts"}>
-      <section aria-label={t("accountPoolTitle")} style={boxStyle}>
-        <h3 style={fieldTitleStyle}>{t("accountPoolTitle")}</h3>
-        <span style={hintStyle}>{t("accountPoolHint")}</span>
-        <button type="button" onClick={() => startLogin()} disabled={busy || loginBusy}>
-          {loginBusy ? t("loginBusy") : t("addAccount")}
-        </button>
-        <a href="https://login.bce.baidu.com/?redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F" target="_blank" rel="noopener noreferrer">{t("officialLogin")}</a>
-        {connectNotice !== null ? <span role="status">{connectNotice}</span> : null}
-        {accounts.length === 0 ? <span style={hintStyle}>{t("noAccounts")}</span> : (
-          <table style={tableStyle}>
-            <thead><tr>
-              <th>{t("columnAccount")}</th>
-              <th>{t("columnEnable")}</th>
-              <th>{t("activeAccountLabel")}</th>
-              <th>{t("lastUsed")}</th>
-              <th></th>
-            </tr></thead>
-            <tbody>
-              {accounts.map((account) => (
-                <tr key={account.id}>
-                  <td>
-                    {account.nickname}
-                    {account.lastError ? <span>{" · "}{t("accountStatusError")}</span> : null}
-                  </td>
-                  <td>
-                    <input
-                      type="checkbox"
-                      checked={account.enabled}
-                      onChange={(e) => void toggleEnabled(account.id, e.target.checked)}
-                      aria-label={t(account.enabled ? "accountEnabled" : "accountDisabled")}
-                    />
-                  </td>
-                  <td>
-                    <input
-                      type="radio"
-                      name="dumate-active-account"
-                      checked={account.active}
-                      disabled={!account.enabled}
-                      onChange={() => void setActive(account.id)}
-                      aria-label={t("activeAccountLabel")}
-                    />
-                  </td>
-                  <td>{formatTime(account.lastUsedAt)}</td>
-                  <td>
-                    <button type="button" onClick={() => void removeAccount(account.id)}>{t("removeAccount")}</button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+      <section aria-label={t("accountPoolTitle")} className="dm-block">
+        <h3>{t("accountPoolTitle")}</h3>
+        <span className="dm-hint">{t("accountPoolHint")}</span>
+        <div className="dm-row">
+          <button className="dm-primary" type="button" onClick={() => startLogin()} disabled={busy || loginBusy}>
+            {loginBusy ? t("loginBusy") : t("addAccount")}
+          </button>
+          <a href="https://login.bce.baidu.com/?redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F" target="_blank" rel="noopener noreferrer">{t("officialLogin")}</a>
+        </div>
+        {connectNotice !== null && <span role="status">{connectNotice}</span>}
+        {!accounts.length ? <p className="dm-hint">{t("noAccounts")}</p> : <div>
+          {accounts.map(account => <div className="dm-account" role="group" aria-label={account.nickname} key={account.id}>
+            <div><strong>{account.nickname}</strong>{account.lastError && <span> · {t("accountStatusError")}</span>}</div>
+            <small className="dm-subtle">{t("lastUsed")}: {formatTime(account.lastUsedAt)}</small>
+            <div className="dm-account-controls">
+              <label><input type="checkbox" checked={account.enabled} onChange={e => void toggleEnabled(account.id, e.target.checked)} />{t("columnEnable")}</label>
+              <label><input type="checkbox" checked={account.autoCheckIn === true} disabled={autoSaving !== null}
+                aria-label={t("autoCheckIn") + ": " + account.nickname} onChange={e => saveAutoCheckIn(account.id, e.target.checked)} />{t("autoCheckIn")}</label>
+              {autoError === account.id && <span role="alert">{t("autoSaveFailed")}</span>}
+              <label><input type="radio" name="dumate-active-account" checked={account.active} disabled={!account.enabled}
+                onChange={() => void setActive(account.id)} />{t("activeAccountLabel")}</label>
+            </div>
+            <div className="dm-row"><button className="dm-action" type="button" disabled={checkIns[account.id] === "checkingIn"} onClick={() => checkInNow(account.id)}>{t(checkIns[account.id] === "checkingIn" ? "checkingIn" : "checkInNow")}</button>
+              {checkIns[account.id] && checkIns[account.id] !== "checkingIn" && <span role="status">{t(checkIns[account.id])}</span>}
+              {account.lastDraw && <span role="status">{drawLabel(account.lastDraw, t)}</span>}
+              <button className="dm-action" type="button" onClick={() => readPoints(account.id)}>{points?.id === account.id ? t("refreshPoints") : t("viewPoints")}</button>
+              <button className="dm-action" type="button" onClick={() => void removeAccount(account.id)}>{t("removeAccount")}</button></div>
+          </div>)}
+        </div>}
       </section>
-      <section aria-label={t("scheduleLabel")} style={boxStyle}>
-        <h3 style={fieldTitleStyle}>{t("scheduleLabel")}</h3>
-        <span style={hintStyle}>{t("scheduleHint")}</span>
-        <label style={labelStyle}>
+      {points && pointsAccount && <section aria-label={t("pointsBalance")} className="dm-block">
+        <h3>{pointsAccount.nickname} · {t("pointsBalance")}</h3>
+        {points.phase === "ready" ? <>
+          <strong>{points.balance ?? t("pointsUnknown")}</strong>
+          <h4>{t("pointsRecords")}</h4>
+          <span className="dm-hint">{t("pointsScope")}</span>
+          {points.records === null ? <span>{t("pointsUnknown")}</span> : !points.records.length ? <span>{t("pointsEmpty")}</span> :
+            <ul>{points.records.map((record, i) => <li key={i}>{record.time} · {record.description} · {record.amount}</li>)}</ul>}
+        </> : <span role="status">{t(points.phase === "loading" ? "pointsLoading" : "pointsFailed")}</span>}
+      </section>}
+      <section aria-label={t("scheduleLabel")} className="dm-block">
+        <h3>{t("scheduleLabel")}</h3>
+        <span className="dm-hint">{t("scheduleHint")}</span>
+        <div className="dm-options"><label>
           <input
             type="radio"
             name="dumate-schedule-mode"
@@ -474,7 +514,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
           />
           <span>{t("scheduleManual")}</span>
         </label>
-        <label style={labelStyle}>
+        <label>
           <input
             type="radio"
             name="dumate-schedule-mode"
@@ -484,15 +524,16 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
           />
           <span>{t("scheduleAuto")}</span>
         </label>
-        <label style={labelStyle}>
+        </div>
+        <label>
           <span>{t("activeAccountLabel")}</span>
           <select
-            style={selectStyle}
+            disabled={!accounts.length}
             value={activeAccountId}
             onChange={(e) => void setActive(e.target.value)}
             aria-label={t("activeAccountLabel")}
           >
-            {accounts.length === 0 ? <option value="">{t("noAccounts")}</option> : accounts.map((account) => (
+            {accounts.length === 0 ? <option value="">—</option> : accounts.map((account) => (
               <option key={account.id} value={account.id}>{account.nickname}</option>
             ))}
           </select>
@@ -503,7 +544,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
 
   const modelsPanel = (
     <div role="tabpanel" id={"dumate-panel-models"} aria-labelledby={"dumate-tab-models"}>
-      <div style={rowStyle}>
+      <div className="dm-row">
         <button type="button" onClick={() => void load()} disabled={busy}>{t("refresh")}</button>
         <button type="button" onClick={save} disabled={!allDirty || busy}>{t("save")}</button>
         <button type="button" onClick={() => {
@@ -513,7 +554,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
         }} disabled={!allDirty || busy}>{t("discard")}</button>
       </div>
       {catalog === null ? <p>{retrying ? t("retrying") : t("empty")}</p> : (
-        <table style={tableStyle}>
+        <table>
           <thead><tr>
             <th>{t("columnEnable")}</th><th>{t("columnModel")}</th>
             <th>{t("columnMaxContext")}</th><th>{t("columnContextBudget")}</th>
@@ -525,18 +566,17 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
               const active = selectedBudget(nativeWindow, state.budgets[model.id]);
               return (
                 <tr key={DUMATE_PROVIDER + "/" + model.id}>
-                  <td><input type="checkbox" checked={state.draft.includes(model.id)} onChange={() => setState((p) => toggleCard(p, model.id))} aria-label={model.id} /></td>
-                  <td>
+                  <td data-label={t("columnEnable")}><input type="checkbox" checked={state.draft.includes(model.id)} onChange={() => setState((p) => toggleCard(p, model.id))} aria-label={model.id} /></td>
+                  <td data-label={t("columnModel")}><span>
                     <code>{model.id}</code>
                     {model.name && model.name !== model.id ? " · " + model.name : ""}
                     {model.creditMultiplier !== null ? " · x" + model.creditMultiplier : ""}
                     {model.cli ? " · " + t("cli") : ""}
-                  </td>
-                  <td>{nativeWindow === null ? t("contextUnknown") : formatTokens(nativeWindow)}</td>
-                  <td>
+                  </span></td>
+                  <td data-label={t("columnMaxContext")}>{nativeWindow === null ? t("contextUnknown") : formatTokens(nativeWindow)}</td>
+                  <td data-label={t("columnContextBudget")}>
                     {options.length > 0 ? (
                       <select
-                        style={selectStyle}
                         value={String(active ?? DEFAULT_CONTEXT_BUDGET)}
                         onChange={(e) => setState((p) => setBudget(p, model.id, Number(e.target.value)))}
                         aria-label={t("columnContextBudget")}
@@ -563,13 +603,12 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
 
   const capabilitiesPanel = (
     <div role="tabpanel" id={"dumate-panel-capabilities"} aria-labelledby={"dumate-tab-capabilities"}>
-      <section aria-label={t("capabilityTitle")} style={boxStyle}>
-        <h3 style={fieldTitleStyle}>{t("capabilityTitle")}</h3>
-        <span style={hintStyle}>{t("capabilityHint")}</span>
-        <label style={labelStyle}>
+      <section aria-label={t("capabilityTitle")} className="dm-block">
+        <h3>{t("capabilityTitle")}</h3>
+        <span className="dm-hint">{t("capabilityHint")}</span>
+        <label>
           <span>{t("refreshRateLabel")}</span>
           <select
-            style={selectStyle}
             value={String(accountRefresh)}
             onChange={(e) => setAccountRefresh(Number(e.target.value))}
             aria-label={t("refreshRateLabel")}
@@ -581,9 +620,9 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
             ))}
           </select>
         </label>
-        <span style={hintStyle}>{t("refreshRateHint")}</span>
+        <span className="dm-hint">{t("refreshRateHint")}</span>
       </section>
-      <div style={rowStyle}>
+      <div className="dm-row">
         <button type="button" onClick={save} disabled={!allDirty || busy}>{t("save")}</button>
         <button type="button" onClick={() => {
           setState((p) => discardCard(p));
@@ -596,9 +635,9 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
 
   const diagnosticsPanel = (
     <div role="tabpanel" id={"dumate-panel-diagnostics"} aria-labelledby={"dumate-tab-diagnostics"}>
-      <section aria-label={t("diagnosticTitle")} style={boxStyle}>
-        <h3 style={fieldTitleStyle}>{t("diagnosticTitle")}</h3>
-        <span style={hintStyle}>{t("diagnosticHint")}</span>
+      <section aria-label={t("diagnosticTitle")} className="dm-block">
+        <h3>{t("diagnosticTitle")}</h3>
+        <span className="dm-hint">{t("diagnosticHint")}</span>
         <span aria-label={t("diagConnection")}>{t("diagConnection")}: {modeLabel}</span>
         <span aria-label={t("diagSource")}>{t("diagSource")}: {connection?.mode === "cloud" ? "cloud" : t("contextUnknown")}</span>
         <span aria-label={t("diagModels")}>{t("diagModels")}: {catalog?.totalModels ?? 0}</span>
@@ -617,31 +656,44 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   };
 
   return (
-    <section aria-label={t("title")}>
+    <section className="dm-settings" aria-label={t("title")}>
       <header>
         <h2>{t("title")}</h2>
-        <p>{t("subtitle")}</p>
+        <div role="status" className="dm-subtle">{t(configured ? "configured" : "unconfigured")} · {statusLabel}</div>
       </header>
-      <div role="status">{statusLabel}</div>
-      <div role="tablist" aria-label={t("panelAria")} style={tablistStyle}>
-        {PANELS.map((id) => (
-          <button
-            key={id}
-            type="button"
-            role="tab"
-            id={"dumate-tab-" + id}
-            aria-selected={panel === id}
-            aria-controls={"dumate-panel-" + id}
-            style={tabStyle(panel === id)}
-            onClick={() => setPanel(id)}
-          >
-            {t(PANEL_KEY[id])}
-          </button>
-        ))}
+      <div className="dm-layout">
+        <div role="tablist" aria-label={t("panelAria")} className="dm-nav">
+          {PANELS.map((id, index) => (
+            <React.Fragment key={id}>
+            {index === 1 && <small aria-hidden="true">{t("moreSettings")}</small>}
+            <button
+              type="button"
+              role="tab"
+              id={"dumate-tab-" + id}
+              aria-selected={panel === id}
+              aria-controls={"dumate-panel-" + id}
+              className={id === "accounts" ? "dm-main-tab" : undefined}
+              tabIndex={panel === id ? 0 : -1}
+              onKeyDown={event => {
+                const next = event.key === "Home" ? 0 : event.key === "End" ? PANELS.length - 1
+                  : (event.key === "ArrowRight" || event.key === "ArrowDown") ? (index + 1) % PANELS.length
+                  : (event.key === "ArrowLeft" || event.key === "ArrowUp") ? (index + PANELS.length - 1) % PANELS.length : -1;
+                if (next < 0) return;
+                event.preventDefault();
+                setPanel(PANELS[next]);
+                event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+              }}
+              onClick={() => setPanel(id)}
+            >
+              {t(PANEL_KEY[id])}
+            </button>
+            </React.Fragment>
+          ))}
+        </div>
+        <div className="dm-content">{PANELS.map((id) => (
+          <div key={id} hidden={panel !== id}>{panels[id]}</div>
+        ))}</div>
       </div>
-      {PANELS.map((id) => (
-        <div key={id} hidden={panel !== id}>{panels[id]}</div>
-      ))}
     </section>
   );
 }

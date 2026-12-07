@@ -1,4 +1,8 @@
-/** Read only desktop model metadata; never import provider options. */
+/**
+ * 参考了谁：无第三方参考实现
+ * 参考了什么：无（沿用 src/catalog.ts 的 parsePersonalQuotaModels 字段解析口径）
+ * 改动了什么：只读扫描 qianfan-desktop-app 最新 profile 的 opencode.json，按 mtime 排序取首个有效目录；不读取 provider 选项、不刷新凭据、不写盘
+ */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";

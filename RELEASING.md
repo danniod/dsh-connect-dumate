@@ -1,6 +1,6 @@
 # 发布流程（RELEASING）
 
-> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、14 个测试文件（97 个用例）与 `lib/` 产物；`0.3.0` 为云端账号池单模式（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），由 typecheck、97 个离线单测与 tsdown 构建覆盖，**真实宿主复测仍待执行**。历史版本（`0.1.0`–`0.2.5`）为本机桌面端自动同步 / Web 直连 / 独立网关时代，已随 `0.3.0` 删除。
+> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、17 个测试文件（157 个用例）与 `lib/` 产物；`0.3.1` 在 `0.3.0` 云端账号池单模式（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度）之上增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复，由 typecheck、157 个离线单测与 tsdown 构建覆盖，**真实宿主复测仍待执行**。历史版本（`0.1.0`–`0.2.5`）为本机桌面端自动同步 / Web 直连 / 独立网关时代，已随 `0.3.0` 删除。
 > 下列步骤在每次发版时由维护者逐项执行，任一阻断项未过即不得发版。
 
 ## 0. 发布前总则
@@ -17,7 +17,7 @@
 
 1. **`THIRD_PARTY_NOTICES.md`**
    - 8 个参考项目齐全：概念溯源链 5 项 `dsh-dumate-connect`、`dumate2api`、`dsh-connect-trae`、`dsh-subagent-default-model`、`dsh-codex-connect`；实现参照 3 项 `corrinehu/dsh-workbuddy-connect`、`dingminhua/dsh-connect-workbuddy`、`dsh-connect-doubao`。
-   - `dumate2api` 行须写明 `0.3.0` 新增借鉴 `src/login-browser.js`（浏览器登录抓 Cookie）与 `src/accounts.js`（明文 Cookie 落盘 mode 0600、bduss_tail 去重、toPublic 抹 cookie），并保留 `src/web-pool.js` 换票口径。
+   - `dumate2api` 行须写明 `0.3.0` 新增借鉴 `src/login-browser.js`（浏览器登录抓 Cookie）与 `src/accounts.js`（明文 Cookie 落盘 mode 0600、bduss_tail 去重、toPublic 抹 cookie），保留 `src/web-pool.js` 换票口径；`0.3.1` 新增借鉴 `src/dumate-web.js`（积分余额/流水/签到接口路径与请求头口径）亦须列明。
    - 每个项目的许可证标识与版权归属与上游 `LICENSE` 一致；未核实链接明确标「未核实」，**不得编造 URL**。
    - 第三节 Apache-2.0 第 4 条四项说明完整：保留声明 / NOTICE 说明 / 声明未修改 / 专利与商标不减损；`dsh-codex-connect` 仍是唯一非 MIT 项。
 2. **`README.md` 与 `README.en.md`**
@@ -34,21 +34,21 @@
    - `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md`。
    - 用 `npm pack --dry-run --json` 实测四份合规文档、`docs/DESIGN.md`、`cordis.patch.yml` 与 `lib/` 确实进入 tarball，且不含凭据、探针输出或源码；漏列即阻断。
 6. **交叉核对**
-   - 搜索是否存在未登记的参考项目名、过期链接、旧版权行、残留 `uin` / 昵称、以及「5 项」「尚无 package.json」「无任何第三方依赖」「6 个测试文件 / 34 个用例」「8 个测试文件 / 48 个用例」「7 列完整字段卡片」「三条路由」「两字段白名单」「19 个文案键」「本机桌面端自动同步」「独立网关」「Web 直连」「自动签到 / 抽奖」等过期口径。
+   - 搜索是否存在未登记的参考项目名、过期链接、旧版权行、残留 `uin` / 昵称、以及「5 项」「尚无 package.json」「无任何第三方依赖」「6 个测试文件 / 34 个用例」「8 个测试文件 / 48 个用例」「7 列完整字段卡片」「三条路由」「两字段白名单」「19 个文案键」「本机桌面端自动同步」「独立网关」「Web 直连」等过期口径（注意：`0.3.1` 已重新实现积分签到/抽奖，不得再将其标为「均已删除」，但也不得沿用 `0.1.0`–`0.2.5` 时代的旧描述）。
    - 确认源文件头引用的每个项目都在 `THIRD_PARTY_NOTICES.md` §2 与双语致谢中登记。
 
 核对证据写入发布记录（PR 描述或 tag 说明）：本清单 1–6 的逐项结论 + 执行的命令输出摘要。
 
-## 2. 版本与变更（`0.3.0` 已更新）
+## 2. 版本与变更（`0.3.1` 已更新）
 
-- 按语义化版本更新 `package.json` 的 `version`（当前 `0.3.0`）。
+- 按语义化版本更新 `package.json` 的 `version`（当前 `0.3.1`）。
 - 变更记录写明「溯源与致谢规范」是否被触及；本仓库当前**无 `CHANGELOG.md`**，如需引入则先创建。
 - 确认无未提交改动：`git status --porcelain` 为空（发版提交后）。
 
 ## 3. 构建与测试（本地已通过；发版时重跑）
 
 - 仓库由 pnpm 管理，`pnpm-lock.yaml` 已跟踪：`pnpm install --frozen-lockfile` → `npm run typecheck` → `npm test` → `npm run build`。
-- 实测基线：`tsc -p tsconfig.json` 通过；`vitest run` 14 个测试文件 / 97 个用例全通过（含账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议——SDK `BlockAssembler` 组装的思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、上游错误载荷透传，以及真实 `LlmRuntime` 接缝、404/503 退避状态机、客户端运行时 inject、缓存目录首刻可见、探针静态契约）；`tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`。
+- 实测基线：`tsc -p tsconfig.json` 通过；`vitest run` 17 个测试文件 / 157 个用例全通过（含账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、积分余额/流水/签到/抽奖、provider 云端协议——SDK `BlockAssembler` 组装的思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、上游错误载荷透传，以及真实 `LlmRuntime` 接缝、404/503 退避状态机、客户端运行时 inject、缓存目录首刻可见、探针静态契约）；`tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`。
 - 4 个只读探针的静态契约由 `tests/probes.test.ts` 复核：只发 GET、不打印 token、不刷新凭据、不写盘、输出脱敏。
 - 确认构建产物 `lib/` 被 `.gitignore` 忽略但被 `files` 白名单收录。
 
@@ -57,7 +57,7 @@
 - `npm pack --dry-run --json` 列出全部文件；`entryCount` 以当次输出为准（`size` / `unpackedSize` 每次发版都变化）。
 - 条目至少含：`LICENSE`、`README.md`、`README.en.md`、`RELEASING.md`、`THIRD_PARTY_NOTICES.md`、`cordis.patch.yml`、`docs/DESIGN.md`、`lib/client.js`、`lib/index.d.ts`、`lib/index.js`、`package.json`。
 - 复核 tarball 内的 `LICENSE` 与 `THIRD_PARTY_NOTICES.md` 内容与仓库一致；不得包含凭据、`.env`、日志、探针输出或本地实测原始数据。
-- 产物：`npm pack` 生成工程目录内的 `dsh-connect-dumate-0.3.0.tgz`；按用户要求**不写入宿主 / profile 目录**，由用户自行安装。
+- 产物：`npm pack` 生成工程目录内的 `dsh-connect-dumate-<version>.tgz`；按用户要求**不写入宿主 / profile 目录**，由用户自行安装。
 
 ## 5. 打标签与发布（规划中／未实现）
 
@@ -65,7 +65,7 @@
 - 按仓库约定的渠道发布；发布说明附第 1 节核对结论。
 - `npm` 发布凭证本仓库未提供，不由本规程假定。
 
-## 6. 发布后复核（`0.3.0` 待用户安装后执行）
+## 6. 发布后复核（`0.3.1` 待用户安装后执行）
 
 - 下载/安装实际产物，确认四份合规文档随包可读。
 - 在真实 DSH 宿主的模型选择器与模型管理卡片上做一次冒烟检查：模型页出现 DuMate，点击「更多设置」打开账号池弹窗；点「添加账号」能在浏览器弹窗完成百度账号登录并自动入池、仅显示昵称；选择手动/自动调度与活跃账号并保存；模型选择器出现 DuMate 分组与已启用模型；用一次带工具的会话确认思考与正文分开、工具调用可完成；触发一次 token 失效/上游错误确认以错误提示而非助手对话呈现。**这是当前最大的未核实边界**；不得用真实凭据产生非必要请求，冒烟只做一次最小流式调用。

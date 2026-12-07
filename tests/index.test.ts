@@ -10,11 +10,18 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { apply, Config, name, inject } from "../src/index";
 import {
-  PLUGIN_ID, CORDIS_ROW_ID, DUMATE_PROVIDER, CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE,
+  PLUGIN_ID, CORDIS_ROW_ID, DUMATE_PROVIDER, CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, POINTS_ROUTE,
   CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL, ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, DEFAULT_ACCOUNT_REFRESH,
 } from "../src/contract";
-import { writeStoredSettings } from "../src/settings-store";
+import { readPoints, checkIn, drawAfterCheckIn } from "../src/points-api";
+vi.mock("../src/points-api", () => ({ readPoints: vi.fn(), checkIn: vi.fn(async () => {}), drawAfterCheckIn: vi.fn(async () => ({ kind: "skipped" })) }));
+import { createLoginManager } from "../src/login-service";
+vi.mock("../src/login-service", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/login-service")>(),
+  createLoginManager: vi.fn(), hasDisplay: () => true,
+}));
+import { readStoredSettings, writeStoredSettings } from "../src/settings-store";
 
 const cachedModel = (id: string, name: string): any => ({ id, name });
 /** 不启动真实 HTTP 服务：直接拿到注册到 webServer 的 handler，用最小 req/res 桩调用。 */
@@ -112,6 +119,152 @@ const WEB_HOST = "https://www.dumate.cn";
 const WEB_TOKEN_ROUTE = WEB_HOST + "/api/dumate/app/token/get";
 const WEB_USER_ROUTE = WEB_HOST + "/api/dumate/user/info";
 const cookieText = "BDUSS=fixture-bduss;STOKEN=st";
+
+describe("points routes", () => {
+  const fixture = { consoleCookieVerified: true as const, id: "fixture", enabled: true, cookie: cookieText, createdAt: 1, lastUsedAt: null };
+  const write = { "x-dsh-dumate-write": "1" };
+  beforeEach(() => vi.clearAllMocks());
+  it("guards reads, rejects missing/unknown/ambiguous ids and refreshes every valid GET", async () => {
+    writeStoredSettings({ accounts: [fixture] }, settingsFile);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    const get = async (url: string, headers = {}, method = "GET") => {
+      const res = response();
+      await h.routes.get(POINTS_ROUTE)!({ ...request(method, headers), url }, res);
+      return res;
+    };
+    const url = POINTS_ROUTE + "?accountId=fixture";
+    expect((await get(url, { origin: "https://untrusted.example" })).statusCode).toBe(403);
+    expect((await get(url, {}, "POST")).statusCode).toBe(405);
+    for (const invalid of [POINTS_ROUTE, url + "x", url + "&accountId=fixture"]) expect((await get(invalid)).statusCode).toBe(400);
+    expect(readPoints).not.toHaveBeenCalled();
+    vi.mocked(readPoints).mockResolvedValueOnce({ balance: 0, records: [] }).mockResolvedValueOnce({ balance: 7, records: null });
+    expect((await get(url)).json()).toEqual({ ok: true, balance: 0, records: [] });
+    expect((await get(url)).json()).toEqual({ ok: true, balance: 7, records: null });
+    expect(checkIn).not.toHaveBeenCalled();
+    h.effects.forEach(release => release());
+  });
+
+  it("checks in the selected account without opting into automatic check-in", async () => {
+    writeStoredSettings({ accounts: [fixture] }, settingsFile);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    const submit = async (id: string, headers = {}) => {
+      const res = response();
+      await h.routes.get(CONNECT_ROUTE)!(request("POST", headers, { checkInNow: true, id }), res);
+      return res.statusCode;
+    };
+    expect(await submit("fixture")).toBe(403);
+    expect(await submit("unknown", write)).toBe(400);
+    expect(checkIn).not.toHaveBeenCalled();
+    vi.mocked(checkIn).mockRejectedValueOnce(new Error("upstream failed"));
+    expect(await submit("fixture", write)).toBe(502);
+    expect(drawAfterCheckIn).not.toHaveBeenCalled();
+    expect(await submit("fixture", write)).toBe(200);
+    expect(checkIn).toHaveBeenCalledWith(expect.objectContaining({ id: "fixture" }));
+    expect(drawAfterCheckIn).toHaveBeenCalledTimes(1);
+    expect(readStoredSettings(settingsFile).accounts?.[0].autoCheckIn).not.toBe(true);
+    h.effects.forEach(release => release());
+  });
+
+  it("shares automatic and simultaneous manual draws; reuses uncertain results after restart until Beijing midnight", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T15:59:00Z"));
+    writeStoredSettings({ accounts: [{ ...fixture, autoCheckIn: true }] }, settingsFile);
+    let finish!: () => void;
+    vi.mocked(checkIn).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    vi.mocked(drawAfterCheckIn).mockImplementationOnce(async (_, beforePost) => {
+      beforePost!();
+      throw new Error("response lost");
+    });
+    const setup = () => {
+      const h = harness();
+      apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+      return h;
+    };
+    let h = setup();
+    const submit = async () => {
+      const res = response();
+      await h.routes.get(CONNECT_ROUTE)!(request("POST", write, { checkInNow: true, id: fixture.id }), res);
+      expect(res.statusCode).toBe(200);
+      return res.json();
+    };
+    const uncertain = { ok: true, draw: { kind: "unconfirmed" } };
+    try {
+      const both = Promise.all([submit(), submit()]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(checkIn).toHaveBeenCalledTimes(1);
+      expect(drawAfterCheckIn).not.toHaveBeenCalled();
+      finish();
+      expect(await both).toEqual([uncertain, uncertain]);
+      h.effects.forEach(release => release());
+      h = setup();
+      expect(await submit()).toEqual(uncertain);
+      expect(drawAfterCheckIn).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(new Date("2026-01-01T16:00:00Z"));
+      const draw = { kind: "points", points: 7 } as const;
+      vi.mocked(drawAfterCheckIn).mockImplementationOnce(async (_, beforePost) => { beforePost!(); return draw; });
+      expect(await submit()).toEqual({ ok: true, draw });
+      expect(drawAfterCheckIn).toHaveBeenCalledTimes(2);
+      const res = response();
+      await h.routes.get(STATUS_ROUTE)!(request("GET"), res);
+      expect(res.json().accounts[0].lastDraw).toEqual(draw);
+      expect(res.body).not.toContain(cookieText);
+    } finally {
+      h.effects.forEach(release => release());
+      vi.useRealTimers();
+    }
+  });
+
+  it("accepts console provenance only from browser login and preserves the draw for re-login", async () => {
+    writeStoredSettings({}, settingsFile);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    const post = async (route: string, body: unknown) => {
+      const res = response();
+      await h.routes.get(route)!(request("POST", write, body), res);
+      expect(res.statusCode).toBe(200);
+      return res.json();
+    };
+    try {
+      const { account: { id } } = await post(CONNECT_ROUTE, { addAccount: true, cookie: cookieText, consoleCookieVerified: true });
+      expect(readStoredSettings(settingsFile).accounts?.[0].consoleCookieVerified).toBeUndefined();
+      expect(await post(CONNECT_ROUTE, { checkInNow: true, id })).toEqual({ ok: true, draw: { kind: "loginRequired" } });
+      expect(drawAfterCheckIn).not.toHaveBeenCalled();
+      const fresh = cookieText + ";bce-long-term-sessionid=fixture";
+      vi.mocked(createLoginManager).mockReturnValueOnce({ start: async () => fresh, cancel: vi.fn() });
+      await post(LOGIN_ROUTE, { login: true });
+      await vi.waitFor(() => expect(readStoredSettings(settingsFile).accounts).toMatchObject([{ id, cookie: fresh, consoleCookieVerified: true }]));
+      await post(CONNECT_ROUTE, { checkInNow: true, id });
+      expect(drawAfterCheckIn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id, cookie: fresh }), expect.any(Function));
+    } finally { h.effects.forEach(release => release()); }
+  });
+
+  it("requires a guarded boolean setting, persists opt-in across restart, and supports opt-out", async () => {
+    writeStoredSettings({ accounts: [fixture] }, settingsFile);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    const set = async (id: string, enabled: unknown, headers = {}) => {
+      const res = response();
+      await h.routes.get(CONNECT_ROUTE)!(request("POST", headers, { setAutoCheckIn: true, id, enabled }), res);
+      return res.statusCode;
+    };
+    expect(await set("fixture", true)).toBe(403);
+    expect(await set("unknown", true, write)).toBe(400);
+    expect(await set("fixture", "true", write)).toBe(400);
+    expect(await set("fixture", true, write)).toBe(200);
+    expect(readStoredSettings(settingsFile).accounts?.[0].autoCheckIn).toBe(true);
+    h.effects.forEach(release => release());
+    const restarted = harness();
+    apply(restarted.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    expect(checkIn).toHaveBeenCalledWith(expect.objectContaining({ id: "fixture" }));
+    const res = response();
+    await restarted.routes.get(CONNECT_ROUTE)!(request("POST", write, { setAutoCheckIn: true, id: "fixture", enabled: false }), res);
+    expect(res.statusCode).toBe(200);
+    expect(readStoredSettings(settingsFile).accounts?.[0].autoCheckIn).not.toBe(true);
+    restarted.effects.forEach(release => release());
+  });
+});
 
 describe("cloud account pool transport", () => {
   it("adds an account by cookie, exchanges a token and streams through the fixed cloud origin", async () => {
@@ -270,15 +423,15 @@ describe("host entry", () => {
     expect(h.namespaces).toEqual([CORDIS_ROW_ID, CORDIS_ROW_ID]);
   });
 
-  it("registers adapter/provider/discovery plus four routes, and releases them on dispose", () => {
+  it("registers adapter/provider/discovery plus plugin routes, and releases them on dispose", () => {
     const h = harness();
     apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
-    expect([...h.routes.keys()].sort()).toEqual([CATALOG_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, SAVE_ROUTE, STATUS_ROUTE].sort());
+    expect([...h.routes.keys()].sort()).toEqual([CATALOG_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, POINTS_ROUTE, SAVE_ROUTE, STATUS_ROUTE].sort());
     for (const release of h.effects) release();
     expect(h.releases).toContain("adapter");
     expect(h.releases).toContain("directory");
     expect(h.releases).toContain("discovery");
-    for (const route of [CATALOG_ROUTE, CONNECT_ROUTE, SAVE_ROUTE, STATUS_ROUTE, LOGIN_ROUTE]) {
+    for (const route of [CATALOG_ROUTE, CONNECT_ROUTE, SAVE_ROUTE, STATUS_ROUTE, LOGIN_ROUTE, POINTS_ROUTE]) {
       expect(h.releases).toContain(route);
     }
   });

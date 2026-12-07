@@ -88,6 +88,8 @@ export function normaliseAccounts(raw: unknown): readonly CloudAccount[] | undef
     const lastError = typeof rec.lastError === "string" ? rec.lastError.slice(0, 128) : null;
     out.push({
       id, cookie, enabled, createdAt,
+      ...(rec.consoleCookieVerified === true ? { consoleCookieVerified: true as const } : {}),
+      ...(rec.autoCheckIn === true ? { autoCheckIn: true } : {}),
       ...(uid !== undefined ? { uid } : {}),
       ...(nickname !== undefined ? { nickname } : {}),
       lastUsedAt: lastUsedAt ?? null,

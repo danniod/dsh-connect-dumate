@@ -12,7 +12,7 @@ import z from "@deepseek-ai/schemastery";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   PLUGIN_ID, PLUGIN_NAME, CORDIS_ROW_ID, DUMATE_PROVIDER,
-  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE,
+  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, POINTS_ROUTE,
   CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
@@ -31,6 +31,8 @@ import {
   normaliseAccountCookie, normaliseScheduleMode, bdussTail, MAX_ACCOUNTS,
 } from "./settings-store";
 import { createCloudTokenPool, type WebUserInfo } from "./web-session";
+import { readPoints, checkIn, drawAfterCheckIn } from "./points-api";
+import { createCheckInFlow, startDailyCheckIn } from "./points-service";
 import { createLoginManager, idleLoginState, hasDisplay } from "./login-service";
 
 /** 宿主面按本机已安装 SDK 声明建模；registerAdapter 返回的句柄可 replace 以发布 adapters-updated。 */
@@ -178,6 +180,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   }
 
   const pool = createCloudTokenPool();
+  const checkInFlow = createCheckInFlow(storePath + ".draws", checkIn, drawAfterCheckIn);
   const cloudModels = parseUpstreamConfig({ models: [{ id: CLOUD_MODEL }] });
   let loginState: CloudLoginState = idleLoginState();
   let rotationCursor = 0;
@@ -262,7 +265,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   const statusExtras = () => ({
     configured: configuredState(),
     connection: connectionState(),
-    accounts: accounts.map((account) => pool.toPublic(account, activeAccountId)),
+    accounts: accounts.map((account) => ({ ...pool.toPublic(account, activeAccountId), lastDraw: checkInFlow.lastDraw(account.id) })),
     source: catalogSource,
   });
 
@@ -375,6 +378,21 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     });
   };
 
+  const pointsHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== "GET") { json(res, 405, { error: "method not allowed" }); return; }
+    if (!guard(req, res, false)) return;
+    let ids: string[] = [];
+    try { ids = new URL(req.url ?? "", "http://localhost").searchParams.getAll("accountId"); } catch { /* invalid URL */ }
+    const account = ids.length === 1 ? accounts.find(entry => entry.id === ids[0]) : undefined;
+    if (!account) { json(res, 400, { ok: false, error: "unknown account" }); return; }
+    try {
+      const { balance, records } = await readPoints(account);
+      json(res, 200, { ok: true, balance, records });
+    } catch {
+      json(res, 502, { ok: false, error: "points unavailable" });
+    }
+  };
+
   const statusHandler = (req: IncomingMessage, res: ServerResponse): void => {
     if (req.method !== "GET") {
       json(res, 405, { error: "method not allowed" });
@@ -398,7 +416,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   };
 
   /** 登录或粘贴 Cookie 共用：校验 → 去重 → 入池 → 补读公开用户信息。 */
-  const addAccountFromCookie = async (cookie: string): Promise<CloudAccountPublic | null> => {
+  const addAccountFromCookie = async (cookie: string, verified = false): Promise<CloudAccountPublic | null> => {
     const normalised = normaliseAccountCookie(cookie);
     if (normalised === undefined) return null;
     const tail = bdussTail(normalised);
@@ -408,6 +426,10 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       id: "acc-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
       cookie: normalised, enabled: true, lastUsedAt: null, lastError: null, createdAt: Date.now(),
     };
+    if (verified) {
+      account.cookie = normalised;
+      account.consoleCookieVerified = true;
+    }
     const id = account.id;
     const next = existing ? accounts.map(entry => entry.id === id ? account : entry) : [...accounts, account];
     const active = existing ? id : activeAccountId ?? id;
@@ -415,7 +437,10 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     if (!saved.accounts?.some(entry => entry.id === id)) throw new Error("account not saved");
     accounts = [...saved.accounts];
     activeAccountId = active;
-    if (existing) return pool.toPublic(account, active);
+    if (existing) {
+      if (verified) pool.invalidate(id);
+      return pool.toPublic(account, active);
+    }
     const info = await Promise.race([
       pool.readUserInfo(account),
       new Promise<WebUserInfo | undefined>((resolve) => setTimeout(() => resolve(undefined), 5000)),
@@ -442,7 +467,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
         loginState = { phase: "failed", error: loginError, account: null };
         return;
       }
-      const added = await addAccountFromCookie(cookie);
+      const added = await addAccountFromCookie(cookie, true);
       if (added !== null) {
         loginState = { phase: "success", error: null, account: added };
       } else {
@@ -488,21 +513,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   };
 
   /** 账号池写操作：addAccount / removeAccount / setActive / setSchedule / enableAccount。 */
-  const handleConnect = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (req.method !== "POST") {
-      json(res, 405, { error: "method not allowed" });
-      return;
-    }
-    if (!guard(req, res, true)) return;
-    let body: unknown;
-    try {
-      body = await readJsonBody(req);
-    } catch {
-      json(res, 400, { ok: false, error: "invalid body" });
-      return;
-    }
-    const fields = (body as Record<string, unknown> | null) ?? {};
-
+  const handleConnect = async (fields: Record<string, unknown>, res: ServerResponse): Promise<void> => {
     if (fields["addAccount"] === true) {
       const cookie = fields["cookie"];
       if (typeof cookie !== "string" || cookie.length === 0) {
@@ -560,6 +571,24 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       return;
     }
 
+    if (fields["setAutoCheckIn"] === true) {
+      const { id, enabled } = fields;
+      if (typeof id !== "string" || !accounts.some(account => account.id === id)) {
+        json(res, 400, { ok: false, error: "unknown account" }); return;
+      }
+      if (typeof enabled !== "boolean") {
+        json(res, 400, { ok: false, error: "invalid enabled" }); return;
+      }
+      const next = accounts.map(account => account.id === id ? { ...account, autoCheckIn: enabled } : account);
+      const saved = patchStoredSettings({ accounts: next }, storePath);
+      if (!saved.accounts?.some(account => account.id === id && (account.autoCheckIn === true) === enabled)) {
+        throw new Error("check-in preference not saved");
+      }
+      accounts = [...saved.accounts];
+      json(res, 200, { ok: true, ...statusExtras() });
+      return;
+    }
+
     if (fields["enableAccount"] === true) {
       const id = fields["id"];
       const enabled = fields["enabled"] === true;
@@ -581,12 +610,38 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
 
   let connectInFlight = false;
   const connectHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== "POST") {
+      json(res, 405, { error: "method not allowed" });
+      return;
+    }
+    if (!guard(req, res, true)) return;
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      json(res, 400, { ok: false, error: "invalid body" });
+      return;
+    }
+    const fields = (body as Record<string, unknown> | null) ?? {};
+
+    if (fields["checkInNow"] === true) {
+      const account = accounts.find(entry => entry.id === fields["id"]);
+      if (!account) { json(res, 400, { ok: false, error: "unknown account" }); return; }
+      try {
+        const draw = await checkInFlow.run(account);
+        json(res, 200, { ok: true, draw });
+      } catch {
+        json(res, 502, { ok: false, error: "check-in unavailable" });
+      }
+      return;
+    }
+
     if (connectInFlight) {
       json(res, 409, { ok: false, error: "connection update in progress" });
       return;
     }
     connectInFlight = true;
-    try { await handleConnect(req, res); }
+    try { await handleConnect(fields, res); }
     catch { json(res, 500, { ok: false, error: "connection update failed" }); }
     finally { connectInFlight = false; }
   };
@@ -652,6 +707,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     const releases: (() => void)[] = [];
     try {
       releases.push(server.register({ kind: "exact", path: CATALOG_ROUTE, handler: catalogHandler }));
+      releases.push(server.register({ kind: "exact", path: POINTS_ROUTE, handler: pointsHandler }));
       releases.push(server.register({ kind: "exact", path: STATUS_ROUTE, handler: statusHandler }));
       releases.push(server.register({ kind: "exact", path: SAVE_ROUTE, handler: saveHandler }));
       releases.push(server.register({ kind: "exact", path: CONNECT_ROUTE, handler: connectHandler }));
@@ -669,6 +725,8 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       ctx.logger?.error("dsh-connect-dumate: web route registration failed", error);
     }
   });
+
+  ctx.effect(() => startDailyCheckIn(() => accounts, checkInFlow.run), "dsh-connect-dumate: daily check-in");
 
   // 启动即预读已启用账号的公开昵称；失败保持占位，不阻塞启动。
   if (accounts.some((account) => account.enabled)) void refreshAccountInfo();

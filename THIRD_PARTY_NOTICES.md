@@ -22,7 +22,7 @@
 | 项目 | 仓库 | 参考内容 | 许可证 |
 | --- | --- | --- | --- |
 | `dsh-dumate-connect` | 仓库未公开／链接未核实（实测 GitHub 上 `corrinehu/dsh-dumate-connect` 返回 404，故不引用未核实 URL） | DuMate 桌面端接入 DSH 的连接内核、provider 注册与本机凭据思路；经此项目转引 `dsh-codex-connect` 的结构 | MIT，Copyright (c) Corrine Hu |
-| `dumate2api` | https://github.com/wearetheone777/dumate2api | DuMate 后端到三协议网关的端点形态；`db5c434` 的 `src/web-pool.js`（token/get 换票、提前 5 分钟刷新、401 清缓存、双域容灾）；`0.3.0` 新增借鉴 `src/login-browser.js`（浏览器登录弹窗抓 BDUSS+会话 Cookie）与 `src/accounts.js`（明文 Cookie 落盘 mode 0600、bduss_tail 去重、toPublic 抹 cookie）；本项目独立实现，不打包其源码 | MIT，Copyright (c) 2026 dumate2api contributors |
+| `dumate2api` | https://github.com/wearetheone777/dumate2api | DuMate 后端到三协议网关的端点形态；`db5c434` 的 `src/web-pool.js`（token/get 换票、提前 5 分钟刷新、401 清缓存、双域容灾）；`0.3.0` 新增借鉴 `src/login-browser.js`（浏览器登录弹窗抓 BDUSS+会话 Cookie）与 `src/accounts.js`（明文 Cookie 落盘 mode 0600、bduss_tail 去重、toPublic 抹 cookie）；`0.3.1` 新增借鉴 `src/dumate-web.js`（积分余额/流水/签到接口路径与请求头口径）；本项目独立实现，不打包其源码 | MIT，Copyright (c) 2026 dumate2api contributors |
 
 ### 插件外观与结构
 

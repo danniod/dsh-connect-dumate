@@ -12,14 +12,22 @@ The plugin manages DuMate login credentials (cookies) in an account pool, exchan
 - **Scheduling**: configure **Manual pick / Auto rotate** on the settings page. Manual mode fixes the active account; auto mode rotates starting from the active account.
 - **Model catalogue**: reads text-output model metadata from the newest valid desktop profile’s `opencode.json → provider.QianfanPersonalQuota.models`. Missing configuration falls back to `model-text`. Listing does not guarantee cloud access.
 
-Cloud transport is independently implemented with reference to [dumate2api web-pool.js / login-browser.js / accounts.js (MIT)](https://github.com/wearetheone777/dumate2api/blob/db5c43483334618139464cc467bd28cf7a678004/); cookie management and the account pool live in the plugin's own settings file and share no data with dumate2api.
+Cloud transport is independently implemented with reference to [dumate2api web-pool.js / login-browser.js / accounts.js / dumate-web.js (MIT)](https://github.com/wearetheone777/dumate2api/blob/db5c43483334618139464cc467bd28cf7a678004/); cookie management and the account pool live in the plugin's own settings file and share no data with dumate2api.
+
+### Points and daily check-in
+
+Open the account panel to request the official balance and recent history (30 days, first page of up to 50 credits and 50 debits). An unknown balance is distinct from zero; balance changes are not converted into ledger entries. Daily check-in is opt-in per account and runs only while the host is running and the account is enabled. Both manual and automatic check-ins use available free draws. Each account shows the latest points won (including zero), or indicates a skipped draw, a non-points prize, or an unconfirmed result. The plugin draws at most once per account per Beijing calendar day and does not claim physical prizes for you.
+
+- Check-in succeeded but the draw requires a login: no draw was made. Sign in again via **Add account**, then select **Check in now**.
+- Remaining draws could not be checked: no draw was made. Select **Check in now** to retry later.
+- Unconfirmed result (including older records): it is unclear whether a draw chance was used. The plugin will not retry automatically that day. Check your remaining draws on the official page.
 
 ## Positioning and current state
 
 A DSH connector plugin that exposes DuMate cloud models to the DSH model picker, with an account-pool page and a per-model local context budget.
 
-- **IMPLEMENTED**: 16 files under `src/`, 14 test files (97 cases), a `tsdown` build producing `lib/`, a verified `npm pack --dry-run` manifest, and 4 read-only probes. `0.3.0` ships the cloud account pool (browser login, cookie persistence, per-account token exchange, manual/auto scheduling).
-- **Real-host verification boundary**: `0.1.0` was installed into a local DSH Desktop host and HMR-activated; `0.1.1`–`0.2.5` were local-desktop / Web / gateway era releases and **none was re-tested on a real host**. `0.3.0` is covered by typecheck, 97 offline unit tests and the tsdown build; real host assembly is still unverified — verify with the Usage section after installing.
+- **IMPLEMENTED**: 20 files under `src/`, 17 test files (157 cases), a `tsdown` build producing `lib/`, a verified `npm pack --dry-run` manifest, and 4 read-only probes. `0.3.0` ships the cloud account pool (browser login, cookie persistence, per-account token exchange, manual/auto scheduling); `0.3.1` adds per-account points balance/history queries, opt-in daily check-in and free-draw deduplication.
+- **Real-host verification boundary**: `0.1.0` was installed into a local DSH Desktop host and HMR-activated; `0.1.1`–`0.2.5` were local-desktop / Web / gateway era releases and **none was re-tested on a real host**. `0.3.0` and the `0.3.1` points/check-in work are covered by typecheck, 157 offline unit tests and the tsdown build; real host assembly is still unverified — verify with the Usage section after installing.
 - **IMPLEMENTED (protocol)**: `src/provider.ts` maps `reasoning_content` / `reasoning` / `reasoning_text` to a separate `reasoning` block and `content` to a `text` block, forwards `tools`, `assistant.tool_calls` and `tool.tool_call_id`, merges fragmented `delta.tool_calls` into SDK `tool-call` blocks, maps `finish_reason` to `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`, and emits usage before the terminal finish. Missing accounts, expired tokens and upstream HTTP errors are reported as a standard `finish {kind:"error"|"aborted", failure}` instead of disguised assistant text.
 - **PLANNED / NOT IMPLEMENTED**: multimodal verification, image input, auto-continue, DSML, CLI and a multi-model catalogue. None of these is claimed as available.
 
@@ -32,8 +40,8 @@ A DSH connector plugin that exposes DuMate cloud models to the DSH model picker,
 | `docs/DESIGN.md` | Design facts, desensitised measurements, §5.3 source-header standard and per-file ownership |
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | Dependency, typecheck, build and test configuration |
 | `cordis.patch.yml` | Minimal host-bundle `insert` |
-| `src/` | Host entry, provider, account-pool token exchange, browser login, catalogue, context budget, settings store, client wiring, model card, copy |
-| `tests/` | 97 cases: account-pool CRUD and scheduling, cookie validation/deduplication, settings whitelist and 0600, browser login flow, cloud provider protocol (reasoning/output separation, tools round-trip, fragmented tool_calls, usage/finish/abort, upstream error passthrough), four host routes and guards, cached catalogue visible at boot, runtime client inject, static probe contracts |
+| `src/` | Host entry, provider, account-pool token exchange, browser login, catalogue, context budget, settings store, client wiring, model card, copy, points queries and check-in/draw |
+| `tests/` | 157 cases: account-pool CRUD and scheduling, cookie validation/deduplication, settings whitelist and 0600, browser login flow, cloud provider protocol (reasoning/output separation, tools round-trip, fragmented tool_calls, usage/finish/abort, upstream error passthrough), six host routes and guards, points balance/history/check-in/draw branches, draw deduplication and daily scheduling, login race not polluting token cache, cached catalogue visible at boot, runtime client inject, static probe contracts |
 | `scripts/probe-*.mjs` | 4 read-only probes (no token output, no credential refresh, no writes) |
 | `.gitignore` | Ignores `node_modules`, `lib/`, credentials and logs |
 
@@ -67,6 +75,8 @@ A DSH connector plugin that exposes DuMate cloud models to the DSH model picker,
 | `accountRefreshSeconds` | Account status refresh interval (seconds); tiers `0` (off) / `15` / `30` / `60` / `300`, default `60`; with `0` the Accounts tab still refreshes manually | IMPLEMENTED |
 | `DUMATE_BROWSER_PATH` | Browser executable for built-in login; falls back to Edge / Chrome detection, then the `playwright-core` Chromium | IMPLEMENTED (0.3.0) |
 | `connection` / `source` / `accounts` / `login` | Public snapshot fields of `STATUS` / `CATALOG`: `connection` = `{mode:"cloud",baseUrl,configured,accountCount,activeAccountId}`, `accounts` = public account projection array, `login` = login-flow state (idle/running/success/failed) | IMPLEMENTED (0.3.0) |
+| `autoCheckIn` | Per-account option: enable daily automatic check-in (with free draws) for that account, off by default; runs only while the host is running and the account is enabled, at most once per Beijing calendar day | IMPLEMENTED (0.3.1) |
+| `lastDraw` / points route | `lastDraw` in the public account projection is the most recent draw result (points / non-points prize / skipped / unconfirmed / login required / status unavailable); `POINTS_ROUTE` queries the official balance and 30-day history per account (first page of up to 50 credits and 50 debits) | IMPLEMENTED (0.3.1) |
 | Reasoning/output separation and tool calls | `reasoning_content` → `reasoning`, `content` → `text`, forwards `tools` and `tool_calls` round-trips, merges fragments into SDK `tool-call`, maps `finish_reason` | IMPLEMENTED (not real-host verified) |
 | Errors are not disguised as chat text | Missing accounts / expired tokens / upstream HTTP errors (incl. 401/429 message/code/Retry-After) are reported as a standard `finish error` / `aborted` | IMPLEMENTED (not real-host verified) |
 
@@ -116,7 +126,9 @@ Common contract: **GET only**, **never prints tokens or credentials**, **never c
 │   ├── card-state.ts       contract.ts        context-budget.ts
 │   ├── locale.ts           client.ts          connection.ts
 │   ├── model-card.tsx      credentials.ts     native-modality.ts
-├── tests/                  14 *.test.ts files
+│   ├── desktop-catalog.ts  model-style.ts     points-api.ts
+│   ├── points-service.ts
+├── tests/                  17 *.test.ts files
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
 ├── lib/                    build output (git-ignored)
@@ -130,7 +142,7 @@ This project builds on the following open-source work, split into two categories
 ### Reference for the connection core
 
 - **`dsh-dumate-connect`** (MIT, Copyright (c) Corrine Hu) — connection core for bringing the DuMate desktop app into DSH, local credentials and provider registration. The repository is not public / the link is unverified (404 in practice), so no unverified URL is cited.
-- **`dumate2api`** (MIT, Copyright (c) 2026 dumate2api contributors) — https://github.com/wearetheone777/dumate2api : endpoint shape of the DuMate-to-OpenAI/Anthropic/Google gateway; `0.3.0` references its `src/web-pool.js`, `src/login-browser.js` and `src/accounts.js` (`db5c434`) for cloud token exchange, browser-login cookie capture and account-cookie persistence respectively.
+- **`dumate2api`** (MIT, Copyright (c) 2026 dumate2api contributors) — https://github.com/wearetheone777/dumate2api : endpoint shape of the DuMate-to-OpenAI/Anthropic/Google gateway; `0.3.0` references its `src/web-pool.js`, `src/login-browser.js` and `src/accounts.js` (`db5c434`) for cloud token exchange, browser-login cookie capture and account-cookie persistence respectively; `0.3.1` references its `src/dumate-web.js` (`db5c434`) for the points balance/history/check-in interface paths.
 - **`corrinehu/dsh-workbuddy-connect`** (MIT, Copyright (c) 2026 Corrine Hu) — user-specified implementation reference for the connection core; the repository is not public / the link is unverified (404 in practice), so no URL is fabricated.
 - Together these define the connection-core evidence scope: cloud inference gateway, token-exchange protocol, browser login and read-only credentials.
 

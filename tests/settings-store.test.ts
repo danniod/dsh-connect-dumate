@@ -35,6 +35,15 @@ const account = (id: string, bduss: string): CloudAccount => ({
 });
 
 describe("settings store", () => {
+  it("persists only explicit per-account check-in consent", () => {
+    const rows = normaliseAccounts([
+      { ...account("a", "AAAAAA"), autoCheckIn: true }, account("b", "BBBBBB"),
+      { ...account("c", "CCCCCC"), autoCheckIn: "true" },
+    ]);
+    expect(rows?.map(row => row.autoCheckIn === true)).toEqual([true, false, false]);
+    const saved = writeStoredSettings({ accounts: rows }, temporarySettings());
+    expect(saved.accounts?.map(row => row.autoCheckIn === true)).toEqual([true, false, false]);
+  });
   it("keeps only six closed field groups and never persists a credential outside accounts", () => {
     const normalised = normaliseSettings({
       baseUrl: "http://127.0.0.1:52125/api/",

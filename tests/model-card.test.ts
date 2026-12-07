@@ -63,7 +63,7 @@ vi.mock("react/jsx-runtime", () => ({
 }));
 
 import { DumateModelCard } from "../src/model-card";
-import { zh } from "../src/locale";
+import { en, zh } from "../src/locale";
 import {
   CATALOG_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, STATUS_ROUTE,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
@@ -107,6 +107,14 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     expect(texts).toContain(zh.tabModels);
     expect(texts).toContain(zh.tabCapabilities);
     expect(texts).toContain(zh.tabDiagnostics);
+    expect(tabs.map(n => n.props.tabIndex)).toEqual([0, -1, -1, -1]);
+    const focus = vi.fn();
+    tabs[0].props.onKeyDown({ key: "End", preventDefault: vi.fn(), currentTarget: {
+      closest: () => ({ querySelectorAll: () => [{}, {}, {}, {focus}] }),
+    } });
+    expect(focus).toHaveBeenCalledOnce();
+    H.reset();
+    expect(byRole(walk(DumateModelCard({t})), "tab").map(n => n.props["aria-selected"])).toEqual([false, false, false, true]);
   });
 
   it("shows the add-account button, empty pool hint without a cookie input on the accounts tab", () => {
@@ -137,6 +145,124 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     expect(allText).toContain("云端用户");
     expect(allText).not.toContain("100");
     expect(byType(nodes, "button").map((n) => n.props?.children)).toContain(zh.removeAccount);
+  });
+
+
+  const accountsFixture = [
+    { id: "a/b?", nickname: "Alpha", enabled: true },
+    { id: "b", nickname: "Beta", enabled: true, autoCheckIn: true },
+  ];
+  function renderAccounts() {
+    H.reset();
+    return walk(DumateModelCard({ t }));
+  }
+  function setupAccounts() {
+    H.clearStates();
+    H.states[8] = accountsFixture;
+    return renderAccounts();
+  }
+  function pointsButton(nodes: Node[], index: number) {
+    return byType(nodes, "button").filter(n => [zh.viewPoints, zh.refreshPoints].includes(n.props.children))[index];
+  }
+  function pointsContent() {
+    const section = renderAccounts().find(n => n.type === "section" && n.props["aria-label"] === zh.pointsBalance)!;
+    return walk(section).flatMap(n => [n.props.children].flat().filter(c => typeof c === "string" || typeof c === "number"));
+  }
+
+  it("shows manual results only on the requested account and yields to refreshed draw history", async () => {
+    const nodes = setupAccounts();
+    const request = vi.fn().mockResolvedValueOnce(Response.json({ ok: true, draw: { kind: "points", points: 0 } }))
+      .mockResolvedValueOnce(Response.json({ models: [] }))
+      .mockResolvedValueOnce(Response.json({ [ACCOUNTS_FIELD]: accountsFixture.map((account, i) => ({
+        ...account, lastDraw: i ? { kind: "prize", name: "Mug" } : { kind: "points", points: 12 },
+      })) }));
+    const statuses = (nickname: string) => {
+      const group = byRole(renderAccounts(), "group").find(n => n.props["aria-label"] === nickname)!;
+      return byRole(walk(group), "status").map(n => n.props.children);
+    };
+    vi.stubGlobal("fetch", request);
+    try {
+      await byType(nodes, "button").filter(n => n.props.children === zh.checkInNow)[0].props.onClick();
+      expect(request).toHaveBeenCalledWith(CONNECT_ROUTE, expect.objectContaining({ method: "POST",
+        body: JSON.stringify({ checkInNow: true, id: "a/b?" }) }));
+      expect(statuses("Alpha")).toContain("最近抽奖：抽到 0 积分");
+      expect(statuses("Beta")).toEqual([]);
+      byType(nodes, "button").find(n => n.props.children === zh.refresh)!.props.onClick();
+      await vi.waitFor(() => expect(statuses("Alpha")).toContain("最近抽奖：抽到 12 积分"));
+      expect(statuses("Alpha")).not.toContain("最近抽奖：抽到 0 积分");
+      expect(statuses("Beta")).toContain(zh.drawPrize + "Mug");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each([
+    [zh, ["签到成功，未抽奖", "添加账号", "立即签到"], ["未抽奖", "稍后", "立即签到"], ["是否已消耗", "当天不会自动重抽", "官方页面"]],
+    [en, ["Check-in succeeded", "No draw was made", "Add account", "Check in now"], ["No draw was made", "Check in now", "retry later"], ["whether a draw chance was used", "not retry automatically today", "official page"]],
+  ] as const)("shows account-specific recovery instructions in each locale", (copy, login, later, uncertain) => {
+    H.clearStates(); H.reset();
+    H.states[8] = ["loginRequired", "statusUnavailable", "unconfirmed"].map(kind => ({
+      id: kind, nickname: kind, enabled: true, lastDraw: { kind },
+    }));
+    const groups = byRole(walk(DumateModelCard({ t: key => copy[key] })), "group");
+    for (const [kind, phrases] of [["loginRequired", login], ["statusUnavailable", later], ["unconfirmed", uncertain]] as const) {
+      const group = groups.find(n => n.props["aria-label"] === kind)!;
+      const [status] = byRole(walk(group), "status");
+      for (const phrase of phrases) expect(status.props.children).toContain(phrase);
+    }
+  });
+
+  it("distinguishes skipped draws from unconfirmed results in the public projection", () => {
+    H.clearStates();
+    H.states[8] = accountsFixture.map((a, i) => ({ ...a, lastDraw: { kind: i ? "unconfirmed" : "skipped" } }));
+    const groups = byRole(renderAccounts(), "group").filter(n => ["Alpha", "Beta"].includes(n.props["aria-label"]));
+    expect(groups.map(group => byRole(walk(group), "status").map(n => n.props.children))).toEqual([[zh.drawSkipped], [zh.drawUnconfirmed]]);
+  });
+
+  it("saves the chosen account's opt-in only on success and identifies a failed save", async () => {
+    const boxes = (nodes: Node[]) => byType(nodes, "input").filter(n => n.props["aria-label"]?.startsWith(zh.autoCheckIn));
+    const initial = boxes(setupAccounts());
+    expect(initial.map(n => n.props.checked)).toEqual([false, true]);
+    const request = vi.fn().mockResolvedValueOnce(Response.json({ ok: false })).mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", request);
+    try {
+      await initial[0].props.onChange({ target: { checked: true } });
+      const failed = renderAccounts();
+      expect(byRole(failed, "alert").map(n => n.props.children)).toContain(zh.autoSaveFailed);
+      expect(boxes(failed).map(n => n.props.checked)).toEqual([false, true]);
+      await boxes(failed)[0].props.onChange({ target: { checked: true } });
+      expect(request).toHaveBeenCalledWith(CONNECT_ROUTE, expect.objectContaining({ method: "POST",
+        headers: expect.objectContaining({ "x-dsh-dumate-write": "1" }), body: JSON.stringify({ setAutoCheckIn: true, id: "a/b?", enabled: true }) }));
+      expect(boxes(renderAccounts()).map(n => n.props.checked)).toEqual([true, true]);
+      expect(byRole(renderAccounts(), "alert")).toHaveLength(0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("keeps points bound to the latest account and refresh; distinguishes zero, empty, unknown and failure", async () => {
+    const nodes = setupAccounts();
+    let finish!: (response: Response) => void;
+    const request = vi.fn().mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(Response.json({ ok: true, balance: 0, records: [] }))
+      .mockResolvedValueOnce(Response.json({ ok: true, balance: null, records: null }))
+      .mockResolvedValueOnce(Response.json({ ok: true, balance: 5, records: [{ time: "2026-01-01", description: "test", amount: -2 }] }))
+      .mockRejectedValueOnce(new Error("offline"));
+    vi.stubGlobal("fetch", request);
+    try {
+      const stale = pointsButton(nodes, 0).props.onClick();
+      expect(request).toHaveBeenCalledWith("/api/dsh-connect-dumate/points?accountId=a%2Fb%3F", expect.objectContaining({ method: "GET" }));
+      expect(pointsContent()).toContain(zh.pointsLoading);
+      await pointsButton(renderAccounts(), 1).props.onClick();
+      finish(Response.json({ ok: true, balance: 100, records: null }));
+      await stale;
+      expect(pointsContent()).toEqual(expect.arrayContaining(["Beta", 0, zh.pointsEmpty]));
+      expect(pointsContent()).not.toContain(100);
+      const refresh = () => byType(renderAccounts(), "button").find(n => n.props.children === zh.refreshPoints)!.props.onClick();
+      await refresh();
+      expect(pointsContent().filter(c => c === zh.pointsUnknown)).toHaveLength(2);
+      await refresh();
+      expect(pointsContent()).toEqual(expect.arrayContaining([5, "2026-01-01", "test", -2]));
+      await refresh();
+      expect(pointsContent()).toContain(zh.pointsFailed);
+      expect(pointsContent()).not.toContain(5);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("uses a select for the active account and radios for schedule mode", () => {
