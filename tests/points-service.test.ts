@@ -4,7 +4,8 @@
  * 改动了什么：用临时目录覆盖 src/points-service.ts 的 wx 占位防重复、按北京时间每日记录与定时调度分支，不访问真实账号
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CloudAccount, DrawResult } from "../src/contract";
@@ -52,6 +53,75 @@ describe("daily points check-in", () => {
 const points = { kind: "points", points: 8 } as const;
 const verified: CloudAccount = { ...account("fixture", true, true), consoleCookieVerified: true };
 
+describe("check-in once", () => {
+  const dirs: string[] = [];
+  const directory = () => {
+    const dir = mkdtempSync(join(tmpdir(), "dumate-checkin-test-"));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const folderFor = (dir: string, id: string) => join(dir, createHash("sha256").update(id).digest("hex"));
+
+  it("skips check-in after a same-day done marker, including after restart", async () => {
+    const dir = directory();
+    const check = vi.fn(async (_a: CloudAccount) => {});
+    const draw = vi.fn(async (_a: CloudAccount, beforePost?: () => void): Promise<DrawResult> => {
+      beforePost?.();
+      return points;
+    });
+    expect(await createCheckInFlow(dir, check, draw).run(verified)).toEqual(points);
+    expect(check).toHaveBeenCalledTimes(1);
+    const marker = join(folderFor(dir, verified.id), "check-in.json");
+    expect(JSON.parse(readFileSync(marker, "utf8"))).toMatchObject({ day: expect.any(String), state: "done" });
+    check.mockClear();
+    draw.mockClear();
+    expect(await createCheckInFlow(dir, check, draw).run(verified)).toEqual(points);
+    expect(check).not.toHaveBeenCalled();
+    expect(draw).not.toHaveBeenCalled();
+  });
+
+  it("concurrent instances only let one POST check-in and a late draw still works", async () => {
+    const dir = directory();
+    let release!: () => void;
+    const delay = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const startedPromise = new Promise<void>(resolve => { started = resolve; });
+    const check = vi.fn(async (a: CloudAccount) => { started(); await delay; });
+    const draw = vi.fn(async (_a: CloudAccount, beforePost?: () => void): Promise<DrawResult> => {
+      beforePost?.();
+      return points;
+    });
+    const first = createCheckInFlow(dir, check, draw).run(verified);
+    await startedPromise;
+    const loser = createCheckInFlow(dir, check, draw);
+    try { expect(await loser.run(verified)).toEqual({ kind: "unconfirmed" }); } finally { release(); }
+    expect(await first).toEqual(points);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(await loser.run(verified)).toEqual(points);
+    expect(draw).toHaveBeenCalledTimes(1);
+  });
+
+  it("failed check-in leaves no done marker and can retry", async () => {
+    const dir = directory();
+    const check = vi.fn(async (_a: CloudAccount): Promise<void> => { throw new Error("network"); });
+    const draw = vi.fn(async (_a: CloudAccount, beforePost?: () => void): Promise<DrawResult> => {
+      beforePost?.();
+      return points;
+    });
+    const flow = createCheckInFlow(dir, check, draw);
+    await expect(flow.run(verified)).rejects.toThrow("签到未完成，请重试");
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(readdirSync(folderFor(dir, verified.id))).toEqual([]);
+    check.mockResolvedValueOnce(undefined);
+    expect(await createCheckInFlow(dir, check, draw).run(verified)).toEqual(points);
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("draw reservation", () => {
   const dirs: string[] = [];
   const directory = () => {
@@ -74,7 +144,7 @@ describe("draw reservation", () => {
     const first = restart();
     expect(await first.run(verified)).toEqual({ kind });
     expect(first.lastDraw(verified.id)).toEqual({ kind });
-    expect(readdirSync(dir, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith(".json"))).toEqual([]);
+    expect(readdirSync(dir, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith(".json") && !name.endsWith("check-in.json"))).toEqual([]);
     expect(await restart().run(verified)).toEqual(points);
     expect(await restart().run(verified)).toEqual(points);
     expect(draw).toHaveBeenCalledTimes(2);

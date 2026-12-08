@@ -42,6 +42,30 @@ export const modelStyle = `
 .dm-settings th,.dm-settings td{text-align:start;padding:8px 4px;border-bottom:1px solid var(--line)}
 .dm-settings th{font-size:.85em}
 .dm-settings ul{margin:0;padding-inline-start:20px}
+.dm-account-balance{display:block;margin-top:3px;font-size:.88em;font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums}
+.dm-account-expiring{display:block;margin-top:2px;font-size:.82em;opacity:.72;font-variant-numeric:tabular-nums}
+.dm-model-accounts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.dm-model-accounts h3{flex-basis:100%}
+.dm-model-account{display:inline-flex;align-items:center;gap:8px}
+.dm-model-account.dm-active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.dm-points{gap:12px}
+.dm-points-balance{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
+.dm-points-expiring{font-size:.85em;font-variant-numeric:tabular-nums}
+.dm-points-balance strong{font-size:1.4rem;font-variant-numeric:tabular-nums}
+.dm-points-balance span{font-size:.9em;opacity:.75}
+.dm-points-controls{display:flex;align-items:end;flex-wrap:wrap;gap:8px 14px}
+.dm-points-controls label{flex-direction:column;align-items:flex-start;gap:3px;font-size:.85em}
+.dm-points-tabs{display:flex;gap:8px;border-bottom:1px solid var(--line)}
+.dm-points-tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;font-weight:600;padding:7px 3px}
+.dm-points-tabs button.dm-active{border-color:var(--accent);background:transparent}
+.dm-points-scroll{height:320px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:8px;padding:4px 10px}
+.dm-points-scroll ul{list-style:none;padding:0}
+.dm-points-scroll li{display:grid;grid-template-columns:minmax(132px,auto) minmax(0,1fr) auto;gap:10px;align-items:center;padding:7px 2px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.dm-points-scroll li:last-child{border-bottom:0}
+.dm-points-scroll li.dm-points-empty{display:block;text-align:center;opacity:.7}
+.dm-points-expiry{display:block;margin-top:2px;font-size:.85em;font-weight:400;opacity:.72}
+.dm-points-plus{color:#2e7d32}.dm-points-minus{color:#c62828}
+.dm-points-pager{display:flex;align-items:center;justify-content:flex-end;gap:12px;font-size:.9em}
 .dm-entry :focus-visible,.dm-settings :focus-visible{outline:2px solid Highlight;outline-offset:2px}
 @container(max-width:580px) {
 .dm-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:18px;margin-top:12px}
@@ -50,6 +74,9 @@ export const modelStyle = `
 .dm-nav small{display:none}
 .dm-nav button{padding-inline:8px}
 .dm-account-controls,.dm-options{align-items:flex-start;flex-direction:column}
+.dm-points-controls{align-items:flex-start;flex-direction:column}
+.dm-points-scroll li{grid-template-columns:minmax(0,1fr) auto;gap:4px 10px}
+.dm-points-scroll li>span:first-child{grid-column:1/-1;font-size:.85em;opacity:.72}
 .dm-settings table,.dm-settings tbody,.dm-settings tr{display:block}
 .dm-settings thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 .dm-settings td{display:flex;align-items:baseline;justify-content:space-between;gap:8px;border:0;flex-wrap:wrap}

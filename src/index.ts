@@ -19,7 +19,7 @@ import {
   SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
   type DumateModel, type DumateCatalogSnapshot,
   type CloudAccount, type CloudAccountPublic, type CloudLoginState,
-  type CloudConnectionSnapshot, type ScheduleMode,
+  type CloudConnectionSnapshot, type ScheduleMode, type PointsSnapshot,
 } from "./contract";
 import { readDesktopCatalog } from "./desktop-catalog";
 import { parseUpstreamConfig, summariseCatalog, toDiscoveredModels } from "./catalog";
@@ -31,7 +31,8 @@ import {
   normaliseAccountCookie, normaliseScheduleMode, bdussTail, MAX_ACCOUNTS,
 } from "./settings-store";
 import { createCloudTokenPool, type WebUserInfo } from "./web-session";
-import { readPoints, checkIn, drawAfterCheckIn } from "./points-api";
+import { readPoints, readPointsSummary, checkIn, drawAfterCheckIn, type PointsSummary } from "./points-api";
+import { readPointsCache, writePointsCache } from "./points-cache";
 import { createCheckInFlow, startDailyCheckIn } from "./points-service";
 import { createLoginManager, idleLoginState, hasDisplay } from "./login-service";
 
@@ -181,6 +182,9 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
 
   const pool = createCloudTokenPool();
   const checkInFlow = createCheckInFlow(storePath + ".draws", checkIn, drawAfterCheckIn);
+  // 积分是派生缓存：单独落盘，避免刷新频率改动时重写含 Cookie 的设置文件。
+  const pointsCacheFile = storePath + ".points.json";
+  let pointsCache: Record<string, PointsSnapshot> = readPointsCache(pointsCacheFile);
   const cloudModels = parseUpstreamConfig({ models: [{ id: CLOUD_MODEL }] });
   let loginState: CloudLoginState = idleLoginState();
   let rotationCursor = 0;
@@ -196,6 +200,72 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     } catch {
       // 落盘失败不影响本次内存中的账号池。
     }
+  };
+
+  const persistPointsCache = (): void => {
+    try { writePointsCache(pointsCacheFile, pointsCache); }
+    catch { /* 派生缓存写失败不阻断积分查询或返回。 */ }
+  };
+
+  const rememberPoints = (id: string, summary: PointsSummary): void => {
+    if (summary.balance === null) return;
+    pointsCache = {
+      ...pointsCache,
+      [id]: { balance: summary.balance, expiring: summary.expiring, updatedAt: Date.now() },
+    };
+    persistPointsCache();
+  };
+
+  const forgetPoints = (id: string): void => {
+    if (pointsCache[id] === undefined) return;
+    const next = { ...pointsCache };
+    delete next[id];
+    pointsCache = next;
+    persistPointsCache();
+  };
+
+  let pointsRefreshInFlight: Promise<void> | null = null;
+
+  /** 按账号刷新频率并发刷新已启用账号的余额与最近到期积分；单个失败保留旧值。 */
+  const refreshPoints = (): Promise<void> => {
+    if (pointsRefreshInFlight !== null) return pointsRefreshInFlight;
+    const pending = (async () => {
+      const enabled = accounts.filter((account) => account.enabled);
+      const updates = await Promise.all(enabled.map(async (account): Promise<readonly [string, PointsSummary] | null> => {
+        try { return [account.id, await readPointsSummary(account)] as const; }
+        catch { return null; }
+      }));
+      let next = pointsCache;
+      let changed = false;
+      for (const update of updates) {
+        if (update === null || update[1].balance === null) continue;
+        next = {
+          ...next,
+          [update[0]]: {
+            balance: update[1].balance,
+            expiring: update[1].expiring,
+            updatedAt: Date.now(),
+          },
+        };
+        changed = true;
+      }
+      if (!changed) return;
+      pointsCache = next;
+      persistPointsCache();
+    })().finally(() => { pointsRefreshInFlight = null; });
+    pointsRefreshInFlight = pending;
+    return pending;
+  };
+
+  let pointsTimer: ReturnType<typeof setInterval> | null = null;
+  const schedulePointsRefresh = (): void => {
+    if (pointsTimer !== null) {
+      clearInterval(pointsTimer);
+      pointsTimer = null;
+    }
+    if (accountRefresh <= 0) return;
+    pointsTimer = setInterval(() => { void refreshPoints(); }, accountRefresh * 1000);
+    pointsTimer.unref?.();
   };
 
   /** 调度选号：manual 固定活跃账号（缺省回退第一个可用账号），auto 从活跃账号起轮询。 */
@@ -265,7 +335,11 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   const statusExtras = () => ({
     configured: configuredState(),
     connection: connectionState(),
-    accounts: accounts.map((account) => ({ ...pool.toPublic(account, activeAccountId), lastDraw: checkInFlow.lastDraw(account.id) })),
+    accounts: accounts.map((account) => ({
+      ...pool.toPublic(account, activeAccountId),
+      lastDraw: checkInFlow.lastDraw(account.id),
+      points: pointsCache[account.id] ?? null,
+    })),
     source: catalogSource,
   });
 
@@ -381,13 +455,26 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   const pointsHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (req.method !== "GET") { json(res, 405, { error: "method not allowed" }); return; }
     if (!guard(req, res, false)) return;
-    let ids: string[] = [];
-    try { ids = new URL(req.url ?? "", "http://localhost").searchParams.getAll("accountId"); } catch { /* invalid URL */ }
+    let params: URLSearchParams;
+    try { params = new URL(req.url ?? "", "http://localhost").searchParams; }
+    catch { json(res, 400, { ok: false, error: "invalid query" }); return; }
+    const ids = params.getAll("accountId");
     const account = ids.length === 1 ? accounts.find(entry => entry.id === ids[0]) : undefined;
     if (!account) { json(res, 400, { ok: false, error: "unknown account" }); return; }
+    const digits = (key: string) => {
+      const raw = params.get(key);
+      return raw !== null && /^\d+$/.test(raw) ? Number(raw) : undefined;
+    };
+    const query = {
+      from: params.get("from") ?? undefined,
+      to: params.get("to") ?? undefined,
+      page: digits("page"),
+      limit: digits("limit"),
+    };
     try {
-      const { balance, records } = await readPoints(account);
-      json(res, 200, { ok: true, balance, records });
+      const { balance, expiring, records, total } = await readPoints(account, query);
+      rememberPoints(account.id, { balance, expiring });
+      json(res, 200, { ok: true, balance, expiring, records, total });
     } catch {
       json(res, 502, { ok: false, error: "points unavailable" });
     }
@@ -539,6 +626,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       }
       accounts = accounts.filter((account) => account.id !== id);
       pool.invalidate(id);
+      forgetPoints(id);
       if (activeAccountId === id) {
         activeAccountId = accounts.find((account) => account.enabled)?.id ?? null;
       }
@@ -687,6 +775,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       enabledIds = committed.enabledModelIds ?? [];
       contextBudgets = committed.contextBudgets;
       if (committed.accountRefreshSeconds !== undefined) accountRefresh = committed.accountRefreshSeconds;
+      schedulePointsRefresh();
       publishCatalog();
       json(res, 200, {
         ok: true,
@@ -725,6 +814,14 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       ctx.logger?.error("dsh-connect-dumate: web route registration failed", error);
     }
   });
+
+  ctx.effect(() => {
+    schedulePointsRefresh();
+    return () => {
+      if (pointsTimer !== null) clearInterval(pointsTimer);
+      pointsTimer = null;
+    };
+  }, "dsh-connect-dumate: points refresh");
 
   ctx.effect(() => startDailyCheckIn(() => accounts, checkInFlow.run), "dsh-connect-dumate: daily check-in");
 

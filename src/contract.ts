@@ -14,6 +14,7 @@ export const DUMATE_PROVIDER = "dumate";
 export const SETTINGS_NAMESPACE = CORDIS_ROW_ID;
 
 export const POINTS_ROUTE = "/api/dsh-connect-dumate/points";
+export const POINTS_PAGE_SIZE = 20;
 export const CATALOG_ROUTE = "/api/dsh-connect-dumate/catalog";
 export const STATUS_ROUTE = "/api/dsh-connect-dumate/status";
 export const SAVE_ROUTE = "/api/dsh-connect-dumate/save";
@@ -83,8 +84,23 @@ export interface CloudAccount {
 /** 云端账号的公开投影：不含 Cookie，身份在未能读取时使用占位符。 */
 export type DrawResult = { kind: "points"; points: number } | { kind: "prize"; name: string } | { kind: "skipped" | "unconfirmed" | "loginRequired" | "statusUnavailable" };
 
+/** 最近到期积分的汇总：同一到期日的剩余积分已累加。 */
+export interface PointsExpiry {
+  amount: number;
+  expiresAt: string;
+}
+
+/** 积分余额/最近到期积分的落盘快照；expiring 为 null 表示没有可展示的到期积分。 */
+export interface PointsSnapshot {
+  balance: number;
+  expiring: PointsExpiry | null;
+  updatedAt: number;
+}
+
 export interface CloudAccountPublic {
   lastDraw?: DrawResult;
+  /** 落盘的积分快照；账号列表优先展示它，实时查询成功后覆盖。 */
+  points?: PointsSnapshot | null;
   autoCheckIn?: boolean;
   id: string;
   enabled: boolean;
@@ -201,9 +217,23 @@ export interface CardCopy {
   refreshPoints: string;
   pointsBalance: string;
   pointsRecords: string;
+  pointsRecordCharge: string;
+  pointsRecordUsage: string;
+  pointsGrantFree: string;
+  pointsGrantClear: string;
+  pointsGrantReward: string;
+  pointsExpires: string;
+  pointsExpiring: string;
   pointsScope: string;
   pointsLoading: string;
   pointsFailed: string;
   pointsUnknown: string;
   pointsEmpty: string;
+  pointsSelectAccount: string;
+  pointsFrom: string;
+  pointsTo: string;
+  pointsSearch: string;
+  pointsPrev: string;
+  pointsNext: string;
+  pointsPage: string;
 }

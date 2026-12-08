@@ -14,8 +14,11 @@ import {
   CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL, ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, DEFAULT_ACCOUNT_REFRESH,
 } from "../src/contract";
-import { readPoints, checkIn, drawAfterCheckIn } from "../src/points-api";
-vi.mock("../src/points-api", () => ({ readPoints: vi.fn(), checkIn: vi.fn(async () => {}), drawAfterCheckIn: vi.fn(async () => ({ kind: "skipped" })) }));
+import { readPoints, readPointsSummary, checkIn, drawAfterCheckIn } from "../src/points-api";
+vi.mock("../src/points-api", () => ({
+  POINTS_PAGE_SIZE: 20, readPoints: vi.fn(), readPointsSummary: vi.fn(),
+  checkIn: vi.fn(async () => {}), drawAfterCheckIn: vi.fn(async () => ({ kind: "skipped" })),
+}));
 import { createLoginManager } from "../src/login-service";
 vi.mock("../src/login-service", async importOriginal => ({
   ...await importOriginal<typeof import("../src/login-service")>(),
@@ -138,11 +141,70 @@ describe("points routes", () => {
     expect((await get(url, {}, "POST")).statusCode).toBe(405);
     for (const invalid of [POINTS_ROUTE, url + "x", url + "&accountId=fixture"]) expect((await get(invalid)).statusCode).toBe(400);
     expect(readPoints).not.toHaveBeenCalled();
-    vi.mocked(readPoints).mockResolvedValueOnce({ balance: 0, records: [] }).mockResolvedValueOnce({ balance: 7, records: null });
-    expect((await get(url)).json()).toEqual({ ok: true, balance: 0, records: [] });
-    expect((await get(url)).json()).toEqual({ ok: true, balance: 7, records: null });
+    vi.mocked(readPoints).mockResolvedValueOnce({ balance: 0, expiring: null, records: [], total: 0 });
+    expect((await get(url + "&from=2026-12-01&to=2026-12-08&page=2&limit=20")).json()).toEqual({ ok: true, balance: 0, expiring: null, records: [], total: 0 });
+    const expiring = { amount: 449.61, expiresAt: "2026-12-08T15:59:59.000Z" };
+    vi.mocked(readPoints).mockResolvedValueOnce({ balance: 0, expiring, records: [], total: 0 }).mockResolvedValueOnce({ balance: 7, expiring: null, records: null, total: null });
+    expect(readPoints).toHaveBeenCalledWith(expect.objectContaining({ id: "fixture" }), { from: "2026-12-01", to: "2026-12-08", page: 2, limit: 20 });
+    expect((await get(url)).json()).toEqual({ ok: true, balance: 0, expiring, records: [], total: 0 });
+    expect((await get(url)).json()).toEqual({ ok: true, balance: 7, expiring: null, records: null, total: null });
     expect(checkIn).not.toHaveBeenCalled();
     h.effects.forEach(release => release());
+  });
+
+  it("persists a points snapshot and serves it from the cache after restart", async () => {
+    writeStoredSettings({ accounts: [fixture] }, settingsFile);
+    const expiring = { amount: 12.5, expiresAt: "2026-12-08T15:59:59.000Z" };
+    vi.mocked(readPoints).mockResolvedValueOnce({ balance: 42.5, expiring, records: [], total: 0 });
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    const res = response();
+    await h.routes.get(POINTS_ROUTE)!({ ...request("GET"), url: POINTS_ROUTE + "?accountId=fixture" }, res);
+    expect(res.statusCode).toBe(200);
+    const cachePath = settingsFile + ".points.json";
+    expect(JSON.parse(readFileSync(cachePath, "utf8"))).toEqual({
+      fixture: { balance: 42.5, expiring, updatedAt: expect.any(Number) },
+    });
+    h.effects.forEach(release => release());
+
+    const restarted = harness();
+    apply(restarted.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    const status = response();
+    await restarted.routes.get(STATUS_ROUTE)!(request("GET"), status);
+    expect(status.json()[ACCOUNTS_FIELD][0].points).toEqual({ balance: 42.5, expiring, updatedAt: expect.any(Number) });
+    restarted.effects.forEach(release => release());
+  });
+
+  it("refreshes cached points on the configured account refresh interval", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    try {
+      writeStoredSettings({ accounts: [fixture], accountRefreshSeconds: 15 }, settingsFile);
+      vi.mocked(readPointsSummary).mockResolvedValue({ balance: 77, expiring: null });
+      apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+      expect(readPointsSummary).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(readPointsSummary).toHaveBeenCalledWith(expect.objectContaining({ id: "fixture" }));
+      const cache = JSON.parse(readFileSync(settingsFile + ".points.json", "utf8"));
+      expect(cache.fixture).toMatchObject({ balance: 77, expiring: null });
+    } finally {
+      h.effects.forEach(release => release());
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves the points refresh timer off when the refresh rate is disabled", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    try {
+      writeStoredSettings({ accounts: [fixture], accountRefreshSeconds: 0 }, settingsFile);
+      apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(readPointsSummary).not.toHaveBeenCalled();
+    } finally {
+      h.effects.forEach(release => release());
+      vi.useRealTimers();
+    }
   });
 
   it("checks in the selected account without opting into automatic check-in", async () => {
@@ -198,14 +260,26 @@ describe("points routes", () => {
       finish();
       expect(await both).toEqual([uncertain, uncertain]);
       h.effects.forEach(release => release());
+      const h2 = setup();
+      const submit2 = async () => {
+        const res = response();
+        await h2.routes.get(CONNECT_ROUTE)!(request("POST", write, { checkInNow: true, id: fixture.id }), res);
+        expect(res.statusCode).toBe(200);
+        return res.json();
+      };
+      vi.mocked(checkIn).mockClear();
+      vi.mocked(drawAfterCheckIn).mockClear();
+      expect(await submit2()).toEqual(uncertain);
+      expect(checkIn).not.toHaveBeenCalled();
+      expect(drawAfterCheckIn).not.toHaveBeenCalled();
+      h2.effects.forEach(release => release());
+      vi.mocked(drawAfterCheckIn).mockClear();
       h = setup();
-      expect(await submit()).toEqual(uncertain);
-      expect(drawAfterCheckIn).toHaveBeenCalledTimes(1);
       vi.setSystemTime(new Date("2026-01-01T16:00:00Z"));
       const draw = { kind: "points", points: 7 } as const;
       vi.mocked(drawAfterCheckIn).mockImplementationOnce(async (_, beforePost) => { beforePost!(); return draw; });
       expect(await submit()).toEqual({ ok: true, draw });
-      expect(drawAfterCheckIn).toHaveBeenCalledTimes(2);
+      expect(drawAfterCheckIn).toHaveBeenCalledTimes(1);
       const res = response();
       await h.routes.get(STATUS_ROUTE)!(request("GET"), res);
       expect(res.json().accounts[0].lastDraw).toEqual(draw);
@@ -235,6 +309,7 @@ describe("points routes", () => {
       vi.mocked(createLoginManager).mockReturnValueOnce({ start: async () => fresh, cancel: vi.fn() });
       await post(LOGIN_ROUTE, { login: true });
       await vi.waitFor(() => expect(readStoredSettings(settingsFile).accounts).toMatchObject([{ id, cookie: fresh, consoleCookieVerified: true }]));
+      vi.mocked(drawAfterCheckIn).mockClear();
       await post(CONNECT_ROUTE, { checkInNow: true, id });
       expect(drawAfterCheckIn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id, cookie: fresh }), expect.any(Function));
     } finally { h.effects.forEach(release => release()); }
@@ -507,7 +582,7 @@ describe("host entry", () => {
     expect(body.configured).toBe(true);
     expect(body[ACCOUNTS_FIELD]).toEqual([{
       id: "a", enabled: true, uid: "100", nickname: "云端用户",
-      lastUsedAt: null, lastError: null, active: true, configured: true,
+      lastUsedAt: null, lastError: null, active: true, configured: true, points: null,
     }]);
     expect(status.body).not.toContain("BDUSS");
   });

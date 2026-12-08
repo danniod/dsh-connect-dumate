@@ -4,9 +4,9 @@
  * 改动了什么：以离线 mock fetch 覆盖 src/points-api.ts 的余额/流水/签到/抽奖各分支与错误折叠，不访问真实账号、不写盘
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkIn, drawAfterCheckIn, readPoints } from "../src/points-api";
+import { checkIn, drawAfterCheckIn, expiringFromQuota, readPoints } from "../src/points-api";
 
-const account = { id: "test", cookie: "BDUSS=private", createdAt: 0, enabled: true };
+const account = { id: "test", cookie: 'BDUSS=private; bce-user-info="token;value"', createdAt: 0, enabled: true };
 const ok = (result: unknown) => ({ code: 0, result });
 function mock(...bodies: unknown[]) {
   const fetcher = vi.fn(async (_url: string, _init: RequestInit) => {
@@ -22,12 +22,13 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("readPoints", () => {
   it("reads the balance and signed rows without granting login bonuses", async () => {
-    const fetcher = mock(ok({ totalPoints: "12", usedPoints: "2.5" }),
-      ok({ list: [{ createdAt: 2, pointsChange: "5", changeType: "reward" }] }),
+    const fetcher = mock(ok({ totalPoints: "12", usedPoints: "2.5",
+      incremental: [{ status: "active", totalPoints: 10, usedPoints: 4, expireDate: 2000000000 }] }),
+      ok({ list: [{ createdAt: 2, pointsChange: "5", changeType: "free_grant", expiredAt: 3600 }] }),
       ok({ list: [{ createdAt: "3", pointsChange: "-2.5", skillAPICode: "test" }] }));
-    expect(await readPoints(account)).toEqual({ balance: 9.5, records: [
-      { time: "1970-01-01T00:00:03.000Z", description: "技能使用", amount: -2.5 },
-      { time: "1970-01-01T00:00:02.000Z", description: "reward", amount: 5 },
+    expect(await readPoints(account)).toEqual({ balance: 9.5, expiring: { amount: 6, expiresAt: "2033-05-18T03:33:20.000Z" }, total: 1, records: [
+      { time: "1970-01-01T00:00:03.000Z", description: "技能使用", amount: -2.5, kind: "usage", expiresAt: null },
+      { time: "1970-01-01T00:00:02.000Z", description: "free_grant", amount: 5, kind: "charge", expiresAt: "1970-01-01T01:00:00.000Z" },
     ] });
     const urls = fetcher.mock.calls.map(([url]) => new URL(url));
     expect(urls.map(url => url.pathname)).toEqual(["quota_overview", "records/charge", "records/usage"].map(p => "/api/dumate/points/" + p));
@@ -37,15 +38,39 @@ describe("readPoints", () => {
   });
   it("keeps known zeros and empty lists", async () => {
     mock(ok({ totalPoints: 0, usedPoints: 0 }), ok({ list: [] }), ok({ list: [] }));
-    expect(await readPoints(account)).toEqual({ balance: 0, records: [] });
+    expect(await readPoints(account)).toEqual({ balance: 0, expiring: null, records: [], total: 0 });
   });
   it("distinguishes an unavailable ledger from a known balance", async () => {
     mock(ok({ totalPoints: 12, usedPoints: 4 }), ok({ list: [{}] }), new Error(account.cookie));
-    expect(await readPoints(account)).toEqual({ balance: 8, records: null });
+    expect(await readPoints(account)).toEqual({ balance: 8, expiring: null, records: null, total: null });
   });
   it("keeps ledger data on business failure even at HTTP 200", async () => {
     mock({ code: 500, result: { totalPoints: 0, usedPoints: 0 } }, ok({ list: [] }), ok({ list: [] }));
-    expect(await readPoints(account)).toEqual({ balance: null, records: [] });
+    expect(await readPoints(account)).toEqual({ balance: null, expiring: null, records: [], total: 0 });
+  });
+});
+
+describe("expiringFromQuota", () => {
+  it("takes the nearest expiry and sums every package on that same day", () => {
+    expect(expiringFromQuota({
+      incremental: [
+        { status: "active", totalPoints: 100, usedPoints: 20, expireDate: 2000000000 },
+        { status: "active", totalPoints: 50, usedPoints: 10, expireDate: 2000000000 },
+        { status: "active", totalPoints: 999, usedPoints: 0, expireDate: 2100000000 },
+        { status: "closed", totalPoints: 999, usedPoints: 0, expireDate: 1900000000 },
+      ],
+    })).toEqual({ amount: 120, expiresAt: "2033-05-18T03:33:20.000Z" });
+  });
+  it("supports a single subscription object, milliseconds and date strings", () => {
+    expect(expiringFromQuota({ subscription: { status: "active", totalPoints: 8, usedPoints: 3, expireDate: 2000000000000 } }))
+      .toEqual({ amount: 5, expiresAt: "2033-05-18T03:33:20.000Z" });
+    expect(expiringFromQuota({ subscription: { totalPoints: 8, usedPoints: 3, pointsExpireDate: "2033-05-18T03:33:20.000Z" } }))
+      .toEqual({ amount: 5, expiresAt: "2033-05-18T03:33:20.000Z" });
+  });
+  it("returns null without a positive nearest balance", () => {
+    expect(expiringFromQuota({})).toBeNull();
+    expect(expiringFromQuota({ incremental: [{ status: "active", totalPoints: 10, usedPoints: 10, expireDate: 2000000000 }] })).toBeNull();
+    expect(expiringFromQuota({ incremental: [{ status: "closed", totalPoints: 10, usedPoints: 0, expireDate: 2000000000 }] })).toBeNull();
   });
 });
 
@@ -59,10 +84,19 @@ describe("checkIn", () => {
   it("coalesces concurrent claims and verifies ambiguous success with GET only", async () => {
     const fetcher = mock(ok({ hasIssued: false }), ok(null), ok({ hasIssued: true }));
     await Promise.all([checkIn(account), checkIn(account)]);
-    expect(fetcher.mock.calls.map(([url, init]) => [new URL(url).pathname.split("/").pop(), init.method])).toEqual([
-      ["loginBonusInfo", "GET"], ["loginBonus", "POST"], ["loginBonusInfo", "GET"],
+    expect(fetcher.mock.calls.map(([url, init]) => [new URL(url).origin + new URL(url).pathname, init.method])).toEqual([
+      ["https://console.bce.baidu.com/api/dumate/points/loginBonusInfo", "GET"],
+      ["https://console.bce.baidu.com/api/dumate/points/loginBonus", "POST"],
+      ["https://console.bce.baidu.com/api/dumate/points/loginBonusInfo", "GET"],
     ]);
     expect(fetcher.mock.calls[1]![1].body).toBeUndefined();
+    for (const [, init] of fetcher.mock.calls) {
+      const headers = new Headers(init.headers);
+      expect(headers.get("origin")).toBe("https://console.bce.baidu.com");
+      expect(headers.get("csrftoken")).toBe("token;value");
+      expect(headers.get("x-csrftoken")).toBe("token;value");
+    }
+    expect(new Headers(fetcher.mock.calls[1]![1].headers).get("x-requested-with")).toBe("XMLHttpRequest");
   });
   it.each([new Error(account.cookie), { code: 403, message: account.cookie }, ok({ success: false, message: account.cookie })])("never retries or leaks write failures", async failure => {
     const fetcher = mock(ok({ hasIssued: false }), failure);

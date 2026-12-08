@@ -65,7 +65,7 @@ vi.mock("react/jsx-runtime", () => ({
 import { DumateModelCard } from "../src/model-card";
 import { en, zh } from "../src/locale";
 import {
-  CATALOG_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, STATUS_ROUTE,
+  CATALOG_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, STATUS_ROUTE, POINTS_PAGE_SIZE,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, type CardCopy,
 } from "../src/contract";
@@ -165,8 +165,13 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     return byType(nodes, "button").filter(n => [zh.viewPoints, zh.refreshPoints].includes(n.props.children))[index];
   }
   function pointsContent() {
-    const section = renderAccounts().find(n => n.type === "section" && n.props["aria-label"] === zh.pointsBalance)!;
-    return walk(section).flatMap(n => [n.props.children].flat().filter(c => typeof c === "string" || typeof c === "number"));
+    const section = renderAccounts().find(n => n.type === "section" && n.props["aria-label"] === zh.pointsRecords)!;
+    const nodes = walk(section);
+    const contents = nodes.flatMap(n => [n.props.children].flat().filter(c => typeof c === "string" || typeof c === "number"));
+    const activeTab = nodes.find(n => n.props?.role === "tab" && n.props["aria-selected"] === true)?.props.children;
+    const records = nodes.find(n => n.props?.className === "dm-points-scroll");
+    return contents.concat(activeTab === zh.pointsRecordUsage ? [zh.pointsRecordUsage] : [],
+      records ? walk(records).flatMap(n => [n.props.children].flat().filter(c => typeof c === "string" || typeof c === "number")) : []);
   }
 
   it("shows manual results only on the requested account and yields to refreshed draw history", async () => {
@@ -236,18 +241,42 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("shows the persisted points snapshot on the account row before any query", () => {
+    H.clearStates();
+    H.states[8] = [
+      { ...accountsFixture[0], points: { balance: 31.5, expiring: { amount: 6, expiresAt: "2026-01-03T00:00:00.000Z" }, updatedAt: 1 } },
+      accountsFixture[1],
+    ];
+    const group = byRole(renderAccounts(), "group").find(n => n.props["aria-label"] === "Alpha")!;
+    const text = walk(group).flatMap(n => [n.props.children].flat(Infinity).filter(c => typeof c === "string" || typeof c === "number"));
+    expect(text).toContain(31.5);
+    expect(text).toContain(zh.pointsExpiring + ": 6 · " + zh.pointsExpires.replace("{time}", "2026-01-03 08:00"));
+  });
+
   it("keeps points bound to the latest account and refresh; distinguishes zero, empty, unknown and failure", async () => {
     const nodes = setupAccounts();
     let finish!: (response: Response) => void;
     const request = vi.fn().mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }))
       .mockResolvedValueOnce(Response.json({ ok: true, balance: 0, records: [] }))
       .mockResolvedValueOnce(Response.json({ ok: true, balance: null, records: null }))
-      .mockResolvedValueOnce(Response.json({ ok: true, balance: 5, records: [{ time: "2026-01-01", description: "test", amount: -2 }] }))
+      .mockResolvedValueOnce(Response.json({ ok: true, balance: 5, expiring: { amount: 2.5, expiresAt: "2026-01-03T00:00:00.000Z" }, records: [
+        { time: "2026-01-01", description: "free_grant", amount: 5, kind: "charge", expiresAt: "2026-01-02" },
+        { time: "2025-12-31", description: "point_clear", amount: -2, kind: "charge" },
+        { time: "2025-12-30", description: "reward", amount: 3, kind: "charge" },
+      ] }))
       .mockRejectedValueOnce(new Error("offline"));
     vi.stubGlobal("fetch", request);
     try {
       const stale = pointsButton(nodes, 0).props.onClick();
-      expect(request).toHaveBeenCalledWith("/api/dsh-connect-dumate/points?accountId=a%2Fb%3F", expect.objectContaining({ method: "GET" }));
+      const [requestUrl, requestInit] = request.mock.calls[0]!;
+      const pointsUrl = new URL(String(requestUrl), "http://localhost");
+      expect(pointsUrl.pathname).toBe("/api/dsh-connect-dumate/points");
+      expect(pointsUrl.searchParams.get("accountId")).toBe("a/b?");
+      expect(pointsUrl.searchParams.get("page")).toBe("1");
+      expect(pointsUrl.searchParams.get("limit")).toBe(String(POINTS_PAGE_SIZE));
+      expect(pointsUrl.searchParams.get("from")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(pointsUrl.searchParams.get("to")).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(requestInit).toEqual(expect.objectContaining({ method: "GET" }));
       expect(pointsContent()).toContain(zh.pointsLoading);
       await pointsButton(renderAccounts(), 1).props.onClick();
       finish(Response.json({ ok: true, balance: 100, records: null }));
@@ -256,12 +285,13 @@ describe("DumateModelCard cloud account pool tab structure", () => {
       expect(pointsContent()).not.toContain(100);
       const refresh = () => byType(renderAccounts(), "button").find(n => n.props.children === zh.refreshPoints)!.props.onClick();
       await refresh();
-      expect(pointsContent().filter(c => c === zh.pointsUnknown)).toHaveLength(2);
+      expect(pointsContent()).toContain(zh.pointsUnknown);
       await refresh();
-      expect(pointsContent()).toEqual(expect.arrayContaining([5, "2026-01-01", "test", -2]));
+      expect(pointsContent()).toEqual(expect.arrayContaining([5, "2026-01-01 08:00", zh.pointsGrantFree, zh.pointsGrantClear, zh.pointsGrantReward, zh.pointsExpires.replace("{time}", "2026-01-02 08:00"), -2]));
       await refresh();
       expect(pointsContent()).toContain(zh.pointsFailed);
-      expect(pointsContent()).not.toContain(5);
+      expect(pointsContent()).toContain(5);
+      expect(pointsContent()).toContain(zh.pointsExpiring + ": 2.5 · " + zh.pointsExpires.replace("{time}", "2026-01-03 08:00"));
     } finally { vi.unstubAllGlobals(); }
   });
 

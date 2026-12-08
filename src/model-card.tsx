@@ -8,12 +8,13 @@
  */
 import React from "react";
 import {
-  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, POINTS_ROUTE, LOGIN_ROUTE, DUMATE_PROVIDER,
+  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, POINTS_ROUTE, LOGIN_ROUTE, DUMATE_PROVIDER, POINTS_PAGE_SIZE,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
   SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
   type DrawResult, type CardCopy, type DumateCatalogSnapshot, type SettingsPanel,
   type CloudAccountPublic, type CloudLoginState, type CloudConnectionSnapshot, type ScheduleMode,
+  type PointsExpiry, type PointsSnapshot,
 } from "./contract";
 import {
   DEFAULT_CONTEXT_BUDGET, budgetOptions, selectedBudget, normaliseContextBudgets,
@@ -24,10 +25,32 @@ import {
   sameBudgets, type CardState, type RouteReply,
 } from "./card-state";
 
-type PointsView = { id: string } & (
+type PointsRecord = { time: string; description: string; amount: number; kind: "charge" | "usage"; expiresAt?: string | null };
+type PointsView = {
+  id: string;
+  from: string;
+  to: string;
+  page: number;
+  limit: number;
+  tab: "charge" | "usage";
+  total: number | null;
+} & (
   | { phase: "loading" | "error" }
-  | { phase: "ready"; balance: number | null; records: { time: string; description: string; amount: number }[] | null }
+  | { phase: "ready"; balance: number | null; expiring: PointsExpiry | null; records: PointsRecord[] | null }
 );
+
+type PointsDisplay = { balance: number | null; expiring: PointsExpiry | null };
+
+/** 实时结果优先；未查询或查询中时回退到 STATUS 下发的落盘快照。 */
+function displayPoints(account: CloudAccountPublic, live: PointsView | null): PointsDisplay | null {
+  if (live?.id === account.id && live.phase === "ready") return { balance: live.balance, expiring: live.expiring };
+  return account.points ?? null;
+}
+
+function expiringLabel(expiring: PointsExpiry | null, t: CardInjected["t"]): string | null {
+  if (expiring === null) return null;
+  return t("pointsExpiring") + ": " + expiring.amount + " · " + t("pointsExpires").replace("{time}", formatMinute(expiring.expiresAt));
+}
 
 export interface CardInjected {
   t: (key: keyof CardCopy) => string;
@@ -35,6 +58,14 @@ export interface CardInjected {
     getSnapshot(): { value?: unknown };
     subscribe(listener: () => void): () => void;
   };
+}
+
+function pointsDescription(record: PointsRecord, t: CardInjected["t"]): string {
+  if (record.kind !== "charge") return record.description;
+  if (record.description === "free_grant") return t("pointsGrantFree");
+  if (record.description === "point_clear") return t("pointsGrantClear");
+  if (record.description === "reward") return t("pointsGrantReward");
+  return record.description;
 }
 
 function drawLabel(draw: DrawResult, t: CardInjected["t"]): string {
@@ -100,6 +131,22 @@ function formatTime(value: number | null): string {
   try { return new Date(value).toLocaleString(); } catch { return "—"; }
 }
 
+function formatMinute(value: string): string {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return value;
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate())
+    + " " + pad(date.getHours()) + ":" + pad(date.getMinutes());
+}
+
+function defaultDateRange(): { from: string; to: string } {
+  const pad = (part: number) => String(part).padStart(2, "0");
+  const label = (date: Date) => date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+  const to = new Date();
+  const from = new Date(to.getFullYear(), to.getMonth(), to.getDate() - 29);
+  return { from: label(from), to: label(to) };
+}
+
 const PANELS: readonly SettingsPanel[] = ["accounts", "models", "capabilities", "diagnostics"];
 const PANEL_KEY: Record<SettingsPanel, keyof CardCopy> = {
   accounts: "tabAccounts",
@@ -129,6 +176,10 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const [activeAccountId, setActiveAccountId] = React.useState<string>("");
   const [connectNotice, setConnectNotice] = React.useState<string | null>(null);
   const [points, setPoints] = React.useState<PointsView | null>(null);
+  const [queryAccount, setQueryAccount] = React.useState<string>("");
+  const [queryFrom, setQueryFrom] = React.useState(() => defaultDateRange().from);
+  const [queryTo, setQueryTo] = React.useState(() => defaultDateRange().to);
+  const [queryPage, setQueryPage] = React.useState(1);
   const pointsRequest = React.useRef(0);
   const [checkIns, setCheckIns] = React.useState<Record<string, "checkingIn" | "checkedIn" | "checkInFailed">>({});
   const [autoSaving, setAutoSaving] = React.useState<string | null>(null);
@@ -440,21 +491,45 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     }
   }
 
-  async function readPoints(id: string) {
+  async function readPoints(id: string, options?: { from?: string; to?: string; page?: number; tab?: "charge" | "usage" }) {
     const request = ++pointsRequest.current;
-    setPoints({ id, phase: "loading" });
+    const from = options?.from ?? queryFrom;
+    const to = options?.to ?? queryTo;
+    const page = options?.page ?? queryPage;
+    const tab = options?.tab ?? points?.tab ?? "charge";
+    setQueryAccount(id);
+    setQueryFrom(from);
+    setQueryTo(to);
+    setQueryPage(page);
+    setPoints({ id, from, to, page, limit: POINTS_PAGE_SIZE, tab, total: null, phase: "loading" });
+    const params = new URLSearchParams({ accountId: id, from, to, page: String(page), limit: String(POINTS_PAGE_SIZE) });
     try {
-      const response = await fetch(POINTS_ROUTE + "?accountId=" + encodeURIComponent(id), { method: "GET", cache: "no-store" });
+      const response = await fetch(POINTS_ROUTE + "?" + params, { method: "GET", cache: "no-store" });
       if (!response.ok) throw new Error("points request failed");
-      const detail = await response.json();
+      const detail = (await response.json()) as Record<string, unknown>;
       if (detail.ok !== true) throw new Error("points rejected");
-      if (request === pointsRequest.current) setPoints({ id, phase: "ready", balance: detail.balance ?? null, records: detail.records ?? null });
+      const balance = typeof detail.balance === "number" ? detail.balance : null;
+      const expiring = detail.expiring !== null && typeof detail.expiring === "object"
+        ? detail.expiring as PointsExpiry : null;
+      if (request === pointsRequest.current) {
+        setPoints({
+          id, from, to, page, limit: POINTS_PAGE_SIZE, tab,
+          balance, expiring, records: (detail.records ?? null) as PointsRecord[] | null,
+          total: typeof detail.total === "number" ? detail.total : null, phase: "ready",
+        });
+        if (balance !== null) setAccounts(previous => previous.map(account => account.id === id
+          ? { ...account, points: { balance, expiring, updatedAt: Date.now() } satisfies PointsSnapshot }
+          : account));
+      }
     } catch {
-      if (request === pointsRequest.current) setPoints({ id, phase: "error" });
+      if (request === pointsRequest.current) setPoints({ id, from, to, page, limit: POINTS_PAGE_SIZE, tab, total: null, phase: "error" });
     }
   }
 
-  const pointsAccount = accounts.find(account => account.id === points?.id);
+  const selectedAccountId = queryAccount || points?.id || accounts.find(account => account.active)?.id || accounts[0]?.id || "";
+  const selectedAccount = accounts.find(account => account.id === selectedAccountId);
+  const selectedDisplay = selectedAccount ? displayPoints(selectedAccount, points) : null;
+  const selectedExpiry = selectedDisplay === null ? null : expiringLabel(selectedDisplay.expiring, t);
   const statusLabel = error ?? (retrying ? t("retrying") : allDirty ? t("dirty") : t("clean"));
   const models = catalog?.models ?? [];
   const modeLabel = connection?.mode === "cloud" ? "cloud" : t("unconfigured");
@@ -472,8 +547,13 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
         </div>
         {connectNotice !== null && <span role="status">{connectNotice}</span>}
         {!accounts.length ? <p className="dm-hint">{t("noAccounts")}</p> : <div>
-          {accounts.map(account => <div className="dm-account" role="group" aria-label={account.nickname} key={account.id}>
-            <div><strong>{account.nickname}</strong>{account.lastError && <span> · {t("accountStatusError")}</span>}</div>
+          {accounts.map(account => {
+            const shown = displayPoints(account, points);
+            const expiry = shown === null ? null : expiringLabel(shown.expiring, t);
+            return <div className="dm-account" role="group" aria-label={account.nickname} key={account.id}>
+            <div><strong>{account.nickname}</strong>{account.lastError && <span> · {t("accountStatusError")}</span>}
+              <span className="dm-account-balance">{t("pointsBalance")}: {shown !== null ? shown.balance ?? t("pointsUnknown") : points?.id === account.id && points.phase === "loading" ? t("pointsLoading") : "—"}</span>
+              {expiry !== null && <small className="dm-account-expiring">{expiry}</small>}</div>
             <small className="dm-subtle">{t("lastUsed")}: {formatTime(account.lastUsedAt)}</small>
             <div className="dm-account-controls">
               <label><input type="checkbox" checked={account.enabled} onChange={e => void toggleEnabled(account.id, e.target.checked)} />{t("columnEnable")}</label>
@@ -488,19 +568,63 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
               {account.lastDraw && <span role="status">{drawLabel(account.lastDraw, t)}</span>}
               <button className="dm-action" type="button" onClick={() => readPoints(account.id)}>{points?.id === account.id ? t("refreshPoints") : t("viewPoints")}</button>
               <button className="dm-action" type="button" onClick={() => void removeAccount(account.id)}>{t("removeAccount")}</button></div>
-          </div>)}
+          </div>;
+          })}
         </div>}
       </section>
-      {points && pointsAccount && <section aria-label={t("pointsBalance")} className="dm-block">
-        <h3>{pointsAccount.nickname} · {t("pointsBalance")}</h3>
-        {points.phase === "ready" ? <>
-          <strong>{points.balance ?? t("pointsUnknown")}</strong>
-          <h4>{t("pointsRecords")}</h4>
-          <span className="dm-hint">{t("pointsScope")}</span>
-          {points.records === null ? <span>{t("pointsUnknown")}</span> : !points.records.length ? <span>{t("pointsEmpty")}</span> :
-            <ul>{points.records.map((record, i) => <li key={i}>{record.time} · {record.description} · {record.amount}</li>)}</ul>}
-        </> : <span role="status">{t(points.phase === "loading" ? "pointsLoading" : "pointsFailed")}</span>}
-      </section>}
+      <section aria-label={t("pointsRecords")} className="dm-block dm-points">
+        <h3>{t("pointsRecords")}</h3>
+        {selectedAccount ? (
+          <>
+            <div className="dm-points-balance">
+              <strong>{selectedDisplay !== null ? selectedDisplay.balance ?? t("pointsUnknown") : "—"}</strong>
+              <span>{selectedAccount.nickname} · {t("pointsBalance")}</span>
+              {selectedExpiry !== null && <span className="dm-points-expiring">{selectedExpiry}</span>}
+            </div>
+            <div className="dm-points-controls">
+              <label><span>{t("pointsSelectAccount")}</span>
+                <select aria-label={t("pointsSelectAccount")} value={selectedAccountId}
+                  onChange={(e) => { const id = e.target.value; setQueryAccount(id); void readPoints(id, { page: 1, tab: points?.tab ?? "charge" }); }}>
+                  {accounts.map(account => <option key={account.id} value={account.id}>{account.nickname}</option>)}
+                </select>
+              </label>
+              <label><span>{t("pointsFrom")}</span>
+                <input type="date" aria-label={t("pointsFrom")} value={queryFrom} onChange={(e) => setQueryFrom(e.target.value)} />
+              </label>
+              <label><span>{t("pointsTo")}</span>
+                <input type="date" aria-label={t("pointsTo")} value={queryTo} onChange={(e) => setQueryTo(e.target.value)} />
+              </label>
+              <button className="dm-action" type="button" aria-label={t("pointsSearch")}
+                onClick={() => void readPoints(selectedAccountId, { from: queryFrom, to: queryTo, page: 1, tab: points?.tab ?? "charge" })}>{t("pointsSearch")}</button>
+            </div>
+            <span className="dm-hint">{t("pointsScope")}</span>
+            <div role="tablist" aria-label={t("pointsRecords")} className="dm-points-tabs">
+              <button type="button" role="tab" aria-selected={points?.tab !== "usage"} className={points?.tab !== "usage" ? "dm-active" : ""}
+                onClick={() => points && points.id === selectedAccountId ? setPoints({ ...points, tab: "charge" }) : void readPoints(selectedAccountId, { page: queryPage, tab: "charge" })}>{t("pointsRecordCharge")}</button>
+              <button type="button" role="tab" aria-selected={points?.tab === "usage"} className={points?.tab === "usage" ? "dm-active" : ""}
+                onClick={() => points && points.id === selectedAccountId ? setPoints({ ...points, tab: "usage" }) : void readPoints(selectedAccountId, { page: queryPage, tab: "usage" })}>{t("pointsRecordUsage")}</button>
+            </div>
+            {points && points.id === selectedAccountId && points.phase !== "ready"
+              ? <p role="status">{t(points.phase === "loading" ? "pointsLoading" : "pointsFailed")}</p>
+              : <div className="dm-points-scroll">
+                  <ul>
+                    {points && points.id === selectedAccountId && points.phase === "ready" && points.records && points.records.length
+                      ? points.records.filter(record => record.kind === (points.tab === "usage" ? "usage" : "charge")).map((record, i) => (
+                        <li key={i}><span>{formatMinute(record.time)}</span><span>{pointsDescription(record, t)}{record.expiresAt && <small className="dm-points-expiry">{t("pointsExpires").replace("{time}", formatMinute(record.expiresAt))}</small>}</span><strong className={record.amount >= 0 ? "dm-points-plus" : "dm-points-minus"}>{record.amount >= 0 ? "+" : ""}{record.amount}</strong></li>
+                      ))
+                      : <li className="dm-points-empty">{t("pointsEmpty")}</li>}
+                  </ul>
+                </div>}
+            <div className="dm-points-pager">
+              <button className="dm-action" type="button" disabled={queryPage <= 1} aria-label={t("pointsPrev")}
+                onClick={() => void readPoints(selectedAccountId, { page: Math.max(1, queryPage - 1), tab: points?.tab ?? "charge" })}>{t("pointsPrev")}</button>
+              <span>{t("pointsPage").replace("{page}", String(queryPage))}</span>
+              <button className="dm-action" type="button" aria-label={t("pointsNext")}
+                onClick={() => void readPoints(selectedAccountId, { page: queryPage + 1, tab: points?.tab ?? "charge" })}>{t("pointsNext")}</button>
+            </div>
+          </>
+        ) : <p className="dm-hint">{t("noAccounts")}</p>}
+      </section>
       <section aria-label={t("scheduleLabel")} className="dm-block">
         <h3>{t("scheduleLabel")}</h3>
         <span className="dm-hint">{t("scheduleHint")}</span>
@@ -553,6 +677,19 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
           setScheduleMode(savedSchedule);
         }} disabled={!allDirty || busy}>{t("discard")}</button>
       </div>
+      <section aria-label={t("accountPoolTitle")} className="dm-block dm-model-accounts">
+        <h3>{t("accountPoolTitle")}</h3>
+        {accounts.length === 0 ? <p className="dm-hint">{t("noAccounts")}</p> : accounts.map(account => {
+          const shown = displayPoints(account, points);
+          return (
+          <button key={account.id} type="button" className={"dm-model-account" + (account.active ? " dm-active" : "")}
+            onClick={() => { setQueryAccount(account.id); void readPoints(account.id, { page: 1, tab: "charge" }); }}>
+            <strong>{account.nickname}</strong>
+            <span>{t("pointsBalance")}: {shown !== null ? shown.balance ?? t("pointsUnknown") : "—"}</span>
+          </button>
+          );
+        })}
+      </section>
       {catalog === null ? <p>{retrying ? t("retrying") : t("empty")}</p> : (
         <table>
           <thead><tr>

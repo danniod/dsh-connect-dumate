@@ -4,12 +4,17 @@
  * 改动了什么：仅实现余额与近 30 日流水的只读查询、逐账号签到；抽奖协议沿用本项目历史提交 32143c2:src/console-upstream.ts 的
  *             console.bce.baidu.com growth-plan/draw，先查剩余次数再抽、写占位防重复、北京时间每天一次；不打包上游源码，Cookie 不回显，错误折叠为固定文案
  */
-import type { CloudAccount, DrawResult } from "./contract";
+import { POINTS_PAGE_SIZE, type CloudAccount, type DrawResult, type PointsExpiry } from "./contract";
+export { POINTS_PAGE_SIZE };
 import { WEB_HOST } from "./web-session";
 
-type PointsRecord = { time: string; description: string; amount: number };
-type Points = { balance: number | null; records: PointsRecord[] | null };
+type PointsRecord = { time: string; description: string; amount: number; kind: "charge" | "usage"; expiresAt: string | null };
+type Points = { balance: number | null; expiring: PointsExpiry | null; records: PointsRecord[] | null; total: number | null };
+export type PointsSummary = { balance: number | null; expiring: PointsExpiry | null };
+export type PointsQuery = { from?: string; to?: string; page?: number; limit?: number };
 const base = WEB_HOST + "/api/dumate/points/";
+const consoleOrigin = "https://console.bce.baidu.com";
+const checkInBase = consoleOrigin + "/api/dumate/points/";
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -21,65 +26,163 @@ function numeric(value: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+async function payload(response: Response): Promise<unknown> {
+  if (!response.ok) throw new Error("bad status");
+  const body = object(await response.json());
+  if (body?.code !== 0 || body.success === false) throw new Error("bad body");
+  const inner = object(body.result);
+  if (!inner || !("code" in inner || "success" in inner || "result" in inner)) return body.result;
+  if ((inner.code === undefined || inner.code === 0) && inner.success !== false) return inner.result;
+  throw new Error("bad inner result");
+}
+
 async function request(account: CloudAccount, path: string, method: "GET" | "POST" = "GET"): Promise<unknown> {
   try {
-    const response = await fetch(base + path, {
+    return await payload(await fetch(base + path, {
       method, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000),
       headers: { cookie: account.cookie, accept: "application/json", origin: WEB_HOST,
         referer: WEB_HOST + "/app", "x-dumate-client-type": "web" },
-    });
-    if (response.ok) {
-      const body = object(await response.json());
-      if (body?.code === 0 && body.success !== false) {
-        const inner = object(body.result);
-        if (!inner || !("code" in inner || "success" in inner || "result" in inner)) return body.result;
-        if ((inner.code === undefined || inner.code === 0) && inner.success !== false) return inner.result;
-      }
-    }
+    }));
+  } catch { /* Only a fixed message may cross the account boundary. */ }
+  throw new Error("积分接口请求失败");
+}
+
+function csrfToken(account: CloudAccount): string | undefined {
+  const match = /(?:^|;\s*)bce-user-info=(?:"([^"\r\n]*)"|([^;\r\n]*))/.exec(account.cookie);
+  const value = match?.[1] ?? match?.[2];
+  return value || undefined;
+}
+
+async function checkInRequest(account: CloudAccount, path: string, method: "GET" | "POST" = "GET"): Promise<unknown> {
+  try {
+    const token = csrfToken(account);
+    return await payload(await fetch(checkInBase + path, {
+      method, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000),
+      headers: { cookie: account.cookie, accept: "application/json", origin: consoleOrigin,
+        referer: consoleOrigin + "/", "x-requested-with": "XMLHttpRequest",
+        ...(token ? { csrftoken: token, "x-csrftoken": token } : {}) },
+    }));
   } catch { /* Only a fixed message may cross the account boundary. */ }
   throw new Error("积分接口请求失败");
 }
 
 function rows(raw: unknown, usage: boolean): PointsRecord[] | null {
-  const list = object(raw)?.list;
+  const wrapper = object(raw);
+  const list = wrapper?.list;
   if (!Array.isArray(list)) return null;
   const result: PointsRecord[] = [];
   for (const item of list) {
     const row = object(item);
-    const seconds = numeric(row?.createdAt), amount = numeric(row?.pointsChange);
+    const seconds = numeric(row?.createdAt), amount = numeric(row?.pointsChange), expires = numeric(row?.expiredAt);
     const description = usage ? (row?.skillAPICode ? "技能使用" : "模型调用") : row?.changeType;
     if (seconds === null || amount === null || typeof description !== "string" || !description) return null;
     const date = new Date(seconds * 1000);
     if (!Number.isFinite(date.getTime())) return null;
-    result.push({ time: date.toISOString(), description, amount });
+    const expiry = expires !== null && expires > 0 ? new Date(expires * 1000) : null;
+    if (expiry !== null && !Number.isFinite(expiry.getTime())) return null;
+    result.push({ time: date.toISOString(), description, amount, kind: usage ? "usage" : "charge", expiresAt: expiry?.toISOString() ?? null });
+  }
+  if (wrapper && typeof wrapper.total === "number" && Number.isFinite(wrapper.total)) {
+    (result as PointsRecord[] & { total?: number }).total = wrapper.total;
   }
   return result;
 }
 
-export async function readPoints(account: CloudAccount): Promise<Points> {
-  const end = new Date(), start = new Date(end);
-  start.setDate(start.getDate() - 29);
-  start.setHours(0, 0, 0, 0);
-  end.setHours(23, 59, 59, 999);
-  const query = new URLSearchParams({ startAt: String(start.getTime() / 1000), endAt: String(Math.floor(end.getTime() / 1000)), page: "1", limit: "50" });
+function dayBoundary(value: string | undefined, endOfDay: boolean): number | undefined {
+  if (value === undefined || value === "") return undefined;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return undefined;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]),
+    endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0);
+  return Number.isFinite(date.getTime()) ? date.getTime() : undefined;
+}
+
+function pageNumber(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 10000 ? value : fallback;
+}
+
+function expirySeconds(value: unknown): number | null {
+  const number = numeric(value);
+  if (number !== null) return number > 1e12 ? number / 1000 : number;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed / 1000;
+  }
+  return null;
+}
+
+function quotaRows(result: Record<string, unknown>): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = [];
+  for (const source of [result.subscription, result.incremental]) {
+    if (Array.isArray(source)) {
+      for (const item of source) {
+        const row = object(item);
+        if (row !== undefined) rows.push(row);
+      }
+    } else {
+      const row = object(source);
+      if (row !== undefined) rows.push(row);
+    }
+  }
+  return rows;
+}
+
+/** 取最近到期日，并把同一到期日的剩余积分累加；没有正余额时返回 null。 */
+export function expiringFromQuota(raw: unknown): PointsExpiry | null {
+  const result = object(raw);
+  if (result === undefined) return null;
+  const packages: { expires: number; remaining: number }[] = [];
+  for (const row of quotaRows(result)) {
+    if (row.status !== undefined && row.status !== "active") continue;
+    const expires = expirySeconds(row.expireDate ?? row.pointsExpireDate);
+    const total = numeric(row.totalPoints);
+    const used = numeric(row.usedPoints);
+    if (expires === null || total === null || used === null) continue;
+    packages.push({ expires, remaining: Math.max(0, total - used) });
+  }
+  if (packages.length === 0) return null;
+  const nearest = Math.min(...packages.map((entry) => entry.expires));
+  const amount = packages.filter((entry) => entry.expires === nearest).reduce((sum, entry) => sum + entry.remaining, 0);
+  if (amount <= 0) return null;
+  return { amount: Math.round(amount * 100) / 100, expiresAt: new Date(nearest * 1000).toISOString() };
+}
+
+export async function readPointsSummary(account: CloudAccount): Promise<PointsSummary> {
   const tz = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone);
-  const [quota, charge, usage] = await Promise.all([
-    request(account, `quota_overview?timezone=${tz}&clientType=desktop&ignoreLoginBonus=true`),
-    request(account, `records/charge?${query}`), request(account, `records/usage?${query}`),
-  ].map(p => p.catch(() => null)));
-  const total = numeric(object(quota)?.totalPoints), used = numeric(object(quota)?.usedPoints);
+  const quota = await request(account, `quota_overview?timezone=${tz}&clientType=desktop&ignoreLoginBonus=true`);
+  const result = object(quota);
+  const total = numeric(result?.totalPoints);
+  const used = numeric(result?.usedPoints);
+  if (result === undefined || total === null || used === null) throw new Error("积分接口请求失败");
+  return { balance: total - used, expiring: expiringFromQuota(result) };
+}
+
+export async function readPoints(account: CloudAccount, queryInput: PointsQuery = {}): Promise<Points> {
+  const now = new Date();
+  const start = dayBoundary(queryInput.from, false) ?? new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
+  const end = dayBoundary(queryInput.to, true) ?? new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).getTime();
+  const page = pageNumber(queryInput.page, 1);
+  const limit = Math.min(pageNumber(queryInput.limit, POINTS_PAGE_SIZE), 100);
+  const query = new URLSearchParams({ startAt: String(Math.floor(start / 1000)), endAt: String(Math.floor(end / 1000)), page: String(page), limit: String(limit) });
+  const [summary, charge, usage] = await Promise.all([
+    readPointsSummary(account).catch(() => null),
+    request(account, `records/charge?${query}`).catch(() => null),
+    request(account, `records/usage?${query}`).catch(() => null),
+  ]);
   const charges = rows(charge, false), usages = rows(usage, true);
-  const diff = total !== null && used !== null ? total - used : NaN;
-  return { balance: Number.isFinite(diff) ? diff : null, records: charges && usages
-    ? [...charges, ...usages].sort((a, b) => b.time.localeCompare(a.time)) : null };
+  const count = (Array.isArray(charges) ? (charges as PointsRecord[] & { total?: number }).total ?? charges.length : null)
+    ?? (Array.isArray(usages) ? (usages as PointsRecord[] & { total?: number }).total ?? usages.length : null);
+  return { balance: summary?.balance ?? null, expiring: summary?.expiring ?? null,
+    records: charges && usages ? [...charges, ...usages].sort((a, b) => b.time.localeCompare(a.time)) : null,
+    total: typeof count === "number" && Number.isFinite(count) ? count : null };
 }
 
 async function issueIfNeeded(account: CloudAccount): Promise<void> {
-  const issued = async () => object(await request(account, "loginBonusInfo"))?.hasIssued;
+  const issued = async () => object(await checkInRequest(account, "loginBonusInfo"))?.hasIssued;
   const status = await issued();
   if (status === true) return;
   if (status !== false) throw new Error("无法确认签到状态");
-  const result = await request(account, "loginBonus", "POST");
+  const result = await checkInRequest(account, "loginBonus", "POST");
   if (result === true) return;
   if (result === false || (await issued()) !== true) throw new Error("签到未确认");
 }
@@ -100,7 +203,6 @@ function unsignedInteger(raw: unknown): number | null {
 }
 
 // Draw protocol from 32143c2:src/console-upstream.ts; never use the web-domain fallback here.
-const consoleOrigin = "https://console.bce.baidu.com";
 const drawUrl = consoleOrigin + "/api/dumate/activity/growth-plan/draw";
 
 class DrawAuthError extends Error {}

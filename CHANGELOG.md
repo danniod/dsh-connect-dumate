@@ -2,6 +2,20 @@
 
 本文件由 .github/workflows/release.yml 在推送 tag 时自动生成。格式遵循 Keep a Changelog，版本号遵循 Semantic Versioning。
 
+## [0.3.3] - 2026-12-08
+
+### Features
+
+- feat: 积分余额与即将过期积分落盘缓存，账号列表优先展示并按账号刷新频率定时更新
+- feat: 即将过期按 expireDate 升序取最近到期日，并累加同日剩余积分
+- feat: 积分流水按积分账单/消耗分 tab，支持账号/起止日期/分页查询、固定高度滚动、时间到分钟
+- feat: 积分账单区分免费发放/到期清零/奖励发放并展示失效时间
+
+### Fixes
+
+- fix: 签到改用 console 域并携带 CSRF token，修复"签到未确认，请重试"
+- fix: 签到与抽奖按天持久化占位，多次触发仅一次生效
+
 ## [0.3.2] - 2026-12-07
 
 ### Fixes
