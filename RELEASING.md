@@ -65,6 +65,7 @@
 - `git tag -a v<version> -m "v<version>"`；确认 tag 指向已通过第 1 节核对的提交；`package.json` 的 `version` 必须与 tag 一致（workflow 会校验，不一致直接失败）。
 - `git push origin v<version>` 触发 `.github/workflows/release.yml`：校验版本 → `pnpm install --frozen-lockfile` → build → check → 随包清单核对 → `npm publish` → 更新 `CHANGELOG.md` 并推回 `main`。
 - 前置条件：在 npm 包设置 **Settings → Trusted publishing** 登记一条 GitHub Actions 连接，字段固定为 Organization or user = `danniod`、Repository = `dsh-connect-dumate`、Workflow filename = `release.yml`，并在 **Allowed actions** 勾选 `npm publish`（默认只允许 `npm stage publish`）。不需要 `NPM_TOKEN` secret，也不需要绕过 2FA 的长期令牌。
+- 新建的 trusted publisher 连接状态为 **Pending validation**：必须在创建后 **2 天内完成一次成功发布**才会绑定并生效，否则连接过期作废，须删除重建。首次发布前不要删除连接，也不要指望它能长期挂着。
 - workflow 的 `permissions` 必须含 `id-token: write`；npm CLI 检测到 OIDC 环境后自动换取短时发布令牌。Node 版本不低于 22.14（当前用 24，自带 npm 11），因为 Trusted Publishing 要求 npm CLI ≥ 11.5.1。
 - Trusted Publishing 会自动附带 provenance，不需要 `--provenance`；但 `package.json` 的 `repository` 必须与发布来源仓库一致（大小写敏感）。
 - 发布说明附第 1 节核对结论；workflow 的 Summary 记录发布结果。
