@@ -1,6 +1,6 @@
 # 发布流程（RELEASING）
 
-> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、17 个测试文件（157 个用例）与 `lib/` 产物；`0.3.1` 在 `0.3.0` 云端账号池单模式（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度）之上增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复，由 typecheck、157 个离线单测与 tsdown 构建覆盖，**真实宿主复测仍待执行**。`0.3.2` 为补丁版本，仅补 `package.json` 的 `repository` 字段（供市场 probe-npm 验证仓库归属），无功能变更。历史版本（`0.1.0`–`0.2.5`）为本机桌面端自动同步 / Web 直连 / 独立网关时代，已随 `0.3.0` 删除。
+> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、18 个测试文件（170 个用例）与 `lib/` 产物；`0.3.1` 在 `0.3.0` 云端账号池单模式（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度）之上增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复，由 typecheck、170 个离线单测与 tsdown 构建覆盖，**真实宿主复测仍待执行**。`0.3.2` 为补丁版本，仅补 `package.json` 的 `repository` 字段（供市场 probe-npm 验证仓库归属），无功能变更。`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 与检索分页、签到改用 console 域并携带 CSRF token。历史版本（`0.1.0`–`0.2.5`）为本机桌面端自动同步 / Web 直连 / 独立网关时代，已随 `0.3.0` 删除。
 > 下列步骤在每次发版时由维护者逐项执行，任一阻断项未过即不得发版。
 
 ## 0. 发布前总则
@@ -39,17 +39,18 @@
 
 核对证据写入发布记录（PR 描述或 tag 说明）：本清单 1–6 的逐项结论 + 执行的命令输出摘要。
 
-## 2. 版本与变更（`0.3.2` 已更新）
+## 2. 版本与变更（`0.3.3` 已更新）
 
-- 按语义化版本更新 `package.json` 的 `version`（当前 `0.3.2`）。
+- 按语义化版本更新 `package.json` 的 `version`（当前 `0.3.3`）。
 - `0.3.2` 变更：补 `repository` 字段指向 `https://github.com/danniod/dsh-connect-dumate`，未触及溯源与致谢规范；由 awesome-dsh-plugin PR #21555 的 `held: author` 反馈触发。
+- `0.3.3` 变更：积分余额与最近到期积分落盘缓存（`src/points-cache.ts`）、流水分「积分账单／消耗」tab 并支持账号与起止日期检索分页、签到改用 console 域并携带 CSRF token；新增源文件与测试均带三字段头并登记 §5.3。
 - 变更记录写入 `CHANGELOG.md`，由 `.github/workflows/release.yml` 在推送 `v<version>` tag 时自动生成（调用 `scripts/update-changelog.mjs`），并自动提交回 `main`；不得手工编辑已发布版本的条目。
 - 确认无未提交改动：`git status --porcelain` 为空（发版提交后）。
 
 ## 3. 构建与测试（本地已通过；发版时重跑）
 
 - 仓库由 pnpm 管理，`pnpm-lock.yaml` 已跟踪：`pnpm install --frozen-lockfile` → `npm run typecheck` → `npm test` → `npm run build`。
-- 实测基线：`tsc -p tsconfig.json` 通过；`vitest run` 17 个测试文件 / 157 个用例全通过（含账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、积分余额/流水/签到/抽奖、provider 云端协议——SDK `BlockAssembler` 组装的思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、上游错误载荷透传，以及真实 `LlmRuntime` 接缝、404/503 退避状态机、客户端运行时 inject、缓存目录首刻可见、探针静态契约）；`tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`。
+- 实测基线：`tsc -p tsconfig.json` 通过；`vitest run` 18 个测试文件 / 170 个用例全通过（含账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、积分余额/流水/签到/抽奖、provider 云端协议——SDK `BlockAssembler` 组装的思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、上游错误载荷透传，以及真实 `LlmRuntime` 接缝、404/503 退避状态机、客户端运行时 inject、缓存目录首刻可见、探针静态契约）；`tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`。
 - 4 个只读探针的静态契约由 `tests/probes.test.ts` 复核：只发 GET、不打印 token、不刷新凭据、不写盘、输出脱敏。
 - 确认构建产物 `lib/` 被 `.gitignore` 忽略但被 `files` 白名单收录。
 
@@ -70,7 +71,7 @@
 - Trusted Publishing 会自动附带 provenance，不需要 `--provenance`；但 `package.json` 的 `repository` 必须与发布来源仓库一致（大小写敏感）。
 - 发布说明附第 1 节核对结论；workflow 的 Summary 记录发布结果。
 
-## 6. 发布后复核（`0.3.2` 待用户安装后执行）
+## 6. 发布后复核（`0.3.3` 待用户安装后执行）
 
 - 下载/安装实际产物，确认四份合规文档随包可读。
 - 在真实 DSH 宿主的模型选择器与模型管理卡片上做一次冒烟检查：模型页出现 DuMate，点击「更多设置」打开账号池弹窗；点「添加账号」能在浏览器弹窗完成百度账号登录并自动入池、仅显示昵称；选择手动/自动调度与活跃账号并保存；模型选择器出现 DuMate 分组与已启用模型；用一次带工具的会话确认思考与正文分开、工具调用可完成；触发一次 token 失效/上游错误确认以错误提示而非助手对话呈现。**这是当前最大的未核实边界**；不得用真实凭据产生非必要请求，冒烟只做一次最小流式调用。

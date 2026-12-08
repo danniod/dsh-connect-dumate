@@ -75,8 +75,8 @@
 
 - 参考项目的设计事实只用于说明「为什么这样实现」，不构成运行时依赖、API 兼容承诺或背书。
 - 源文件头按 `docs/DESIGN.md` §5.3 的三字段规范标注「参考了谁 / 参考了什么 / 改动了什么」；
-   原创文件也要显式写明「无第三方参考实现」。当前的 16 个 `src/` 文件、14 个 `tests/` 文件、两个构建配置、
-   `cordis.patch.yml` 与 4 个只读探针均已带三字段头；`0.3.0` 新增的 `src/login-service.ts`、`src/web-session.ts`
+   原创文件也要显式写明「无第三方参考实现」。当前的 21 个 `src/` 文件、18 个 `tests/` 文件、两个构建配置、
+   `cordis.patch.yml` 与 4 个只读探针均已带三字段头；`0.3.0` 新增的 `src/login-service.ts`、`src/web-session.ts`、`0.3.3` 新增的 `src/points-cache.ts`
    以及本轮重写的 `tests/index.test.ts`、`tests/provider.test.ts`、`tests/provider-protocol.test.ts`、
    `tests/runtime-integration.test.ts`、`tests/model-card.test.ts`、`tests/settings-store.test.ts`、
    `tests/client.test.ts` 亦已在 `docs/DESIGN.md` §5.3 登记。

@@ -26,8 +26,8 @@
 
 本项目是一个 DSH 连接插件：把 DuMate 云端模型接入 DSH 的模型选择器；账号页维护云端账号池，模型卡片展示桌面目录中的模型与本地上下文预算。
 
-- **已实现**：`src/` 下 20 个源文件、17 个测试文件（157 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复。
-- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池与 `0.3.1` 积分签到由 typecheck、157 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
+- **已实现**：`src/` 下 21 个源文件、18 个测试文件（170 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复，`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 检索与签到 CSRF 修复。
+- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池与 `0.3.1`–`0.3.3` 积分签到由 typecheck、170 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
 - **已实现（协议）**：`src/provider.ts` 把 `reasoning_content` / `reasoning` / `reasoning_text` 映射为独立 `reasoning` 块、把 `content` 映射为 `text` 块，转发 `tools`、`assistant.tool_calls` 与 `tool.tool_call_id`，并把分片 `delta.tool_calls` 合并为 SDK `tool-call` 块；`finish_reason` 分别映射 `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`，usage 在终止 finish 之前派发；缺账号 / token 失效 / 上游 HTTP 错误以标准 `finish {kind:"error"|"aborted", failure}` 上报，不伪装成助手正文。
 - **规划中／未实现**：多模态能力核实、图片输入、自动续跑、DSML、CLI、多模型目录。这些能力不宣称可用。
 
@@ -41,7 +41,7 @@
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | 依赖、类型检查、构建与测试配置 |
 | `cordis.patch.yml` | 宿主 bundle 的最小 insert 装配 |
 | `src/` | 插件实现：宿主入口、provider、账号池换票、浏览器登录、目录、上下文预算、设置存储、client 装配、模型卡片、文案、积分查询与签到抽奖 |
-| `tests/` | 157 个用例：账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、六条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、抽奖防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 |
+| `tests/` | 170 个用例：积分快照缓存读写与坏条目丢弃、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、六条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、抽奖防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 |
 | `scripts/probe-*.mjs` | 4 个只读探针（不打印 token、不刷新凭据、不写入） |
 | `.gitignore` | 忽略 `node_modules`、`lib/`、凭据与日志 |
 

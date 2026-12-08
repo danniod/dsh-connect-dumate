@@ -1,6 +1,6 @@
 # 设计事实与边界（DESIGN）
 
-> 状态：`0.3.1` 云端账号池单模式 + 积分/签到/抽奖已落地；`0.1.0`–`0.2.5` 的本机桌面端自动同步 / Web 直连 / 独立网关模式均已被 `0.3.0` 删除，仅保留其历史记录与本文件的既有实测证据；积分/签到/抽奖在 `0.3.1` 重新实现（按账号查询余额与流水、opt-in 自动签到、免费抽奖防重复）。真实宿主复测仍未完成，如实标注。
+> 状态：`0.3.3` 云端账号池单模式 + 积分/签到/抽奖（含积分落盘缓存与流水分 tab 检索）已落地；`0.1.0`–`0.2.5` 的本机桌面端自动同步 / Web 直连 / 独立网关模式均已被 `0.3.0` 删除，仅保留其历史记录与本文件的既有实测证据；积分/签到/抽奖在 `0.3.1` 重新实现（按账号查询余额与流水、opt-in 自动签到、免费抽奖防重复）。真实宿主复测仍未完成，如实标注。
 
 ## 1. 目标
 
@@ -75,8 +75,9 @@
 | `src/desktop-catalog.ts` | 无第三方参考实现 | 无（沿用 `src/catalog.ts` 的 `parsePersonalQuotaModels` 口径） | 只读扫描 qianfan-desktop-app 最新 profile 的 `opencode.json`，按 mtime 取首个有效目录；不读 provider 选项、不刷新凭据、不写盘 | 已落地 |
 | `src/points-api.ts` | `dumate2api`（MIT, dumate2api contributors） | `db5c434` 的 `src/dumate-web.js` 中积分余额/流水/签到接口路径与请求头口径 | 实现余额与近 30 日流水只读查询、逐账号签到；抽奖协议沿用本项目 `32143c2:src/console-upstream.ts` 的 `console.bce.baidu.com` growth-plan/draw，先查剩余次数再抽、写占位防重、北京时间每日一次；Cookie 不回显 | 已落地 |
 | `src/points-service.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 按 sha256(account.id) 分目录保存逐账号抽奖结果，`wx` 占位防并发与重复、过期记录清理；30 分钟 tick 的每日自动签到逐账号 opt-in；`statusUnavailable` 不当天判定完成 | 已落地 |
+| `src/points-cache.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 积分余额/最近到期积分的派生缓存落盘为设置文件旁的 `.points.json`：逐条校验、坏条目丢弃、写入 0600 且不留临时文件；避免按账号刷新频率反复重写含 Cookie 的设置文件 | 已落地 |
 | `src/model-card.tsx` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | 卡片刷新/勾选/显式保存与表格布局；tab 分区；404/503 退避重试 | 账号 tab = 账号池列表 + 添加账号（走登录流程）+ Cookie 回退 + 调度 radio + 活跃账号下拉；模型/能力/诊断 tab；删除本机/网关/Web 连接表单与 rewards 面板 | 已落地 |
-| `src/locale.ts` | 无第三方参考实现 | 无 | 83 个中英文案键（0.3.0 账号池 21 键 + 0.3.1 积分签到 21 键），与 `CardCopy` 一一对应 | 已落地 |
+| `src/locale.ts` | 无第三方参考实现 | 无 | 97 个中英文案键（0.3.1 为 83 键，0.3.3 新增 14 键：积分快照缓存、到期汇总、流水分 tab 与检索分页），与 `CardCopy` 一一对应 | 已落地 |
 | `src/catalog.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`dumate2api`（MIT）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | `/v3/config` 模型目录字段 | 保留 `parseUpstreamConfig / toDiscoveredModels / summariseCatalog`；`parseLocalProviderConfig / parseLiveProvider` 为 local 遗留（仅测试引用，运行时不用） | 已落地 |
 | `src/context-budget.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing） | `Math.min` 夹取与逐模型预算字典 | 档位收敛为「≤200K 固定最大值 / >200K 默认 200K 且只能切到模型最大值」，未知返回 null，宽松/严格两档校验 | 已落地 |
 | `src/card-state.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing） | 404/503 解释为「宿主尚无此路由」并指数退避 | 「刷新只重建草稿、saved 永不被刷新改写」的纯状态机 + `classifyRouteReadiness / nextRetryDelay` | 已落地 |
@@ -84,7 +85,7 @@
 | `src/credentials.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | 本机已登录会话的只读取证与诊断脱敏 | GET-only 路径闸门、不刷新/不写盘/不打印值；`uin` / 昵称占位；`desensitiseIdentity / assertReadOnlyPath` 仅测试引用，云端运行时不再 import | 已落地 |
 | `src/native-modality.ts` | 无第三方参考实现 | 无 | 精确 id 核验表，默认空、未登记一律「待核实」；卡片不展示该列但口径保留 | 已落地 |
 | `src/client.ts` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | client 的 locale/slots/settings.models.footer 装配 | 只保留最小装配；`inject = ["slots", "locale"]`；独立 `CORDIS_ROW_ID` | 已落地 |
-| `tests/*.test.ts`（17 个） | 无第三方参考实现 | 无 | 157 个用例：账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（SDK `BlockAssembler` 组装、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、六条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、`wx` 占位防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 | 已落地 |
+| `tests/*.test.ts`（18 个） | 无第三方参考实现 | 无 | 170 个用例：积分快照缓存读写与坏条目丢弃、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（SDK `BlockAssembler` 组装、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、六条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、`wx` 占位防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 | 已落地 |
 | `scripts/probe-*.mjs`（4 个） | `dumate2api`（MIT）间接佐证；`dsh-dumate-connect`（MIT, Corrine Hu） | 上游目录/积分/凭据/回环端点形态 | 只发 GET、不打印凭据、不写盘、输出脱敏 | 已落地 |
 | `tsdown.config.ts` / `vitest.config.ts` | 无第三方参考实现 | 无 | node 入口产出 `lib/index.js` + dts、client 入口 CJS 包装；测试仅收集 `tests/**/*.test.ts` | 已落地 |
 | `cordis.patch.yml` | `dsh-connect-trae`、`dsh-connect-workbuddy`（MIT, LaoDing） | 最小 `insert` 装配形态 | 只声明本项目独立 id / name（`CORDIS_ROW_ID`） | 已落地 |
