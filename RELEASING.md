@@ -43,7 +43,7 @@
 
 - 按语义化版本更新 `package.json` 的 `version`（当前 `0.3.2`）。
 - `0.3.2` 变更：补 `repository` 字段指向 `https://github.com/danniod/dsh-connect-dumate`，未触及溯源与致谢规范；由 awesome-dsh-plugin PR #21555 的 `held: author` 反馈触发。
-- 变更记录写明「溯源与致谢规范」是否被触及；本仓库当前**无 `CHANGELOG.md`**，如需引入则先创建。
+- 变更记录写入 `CHANGELOG.md`，由 `.github/workflows/release.yml` 在推送 `v<version>` tag 时自动生成（调用 `scripts/update-changelog.mjs`），并自动提交回 `main`；不得手工编辑已发布版本的条目。
 - 确认无未提交改动：`git status --porcelain` 为空（发版提交后）。
 
 ## 3. 构建与测试（本地已通过；发版时重跑）
@@ -60,11 +60,12 @@
 - 复核 tarball 内的 `LICENSE` 与 `THIRD_PARTY_NOTICES.md` 内容与仓库一致；不得包含凭据、`.env`、日志、探针输出或本地实测原始数据。
 - 产物：`npm pack` 生成工程目录内的 `dsh-connect-dumate-<version>.tgz`；按用户要求**不写入宿主 / profile 目录**，由用户自行安装。
 
-## 5. 打标签与发布（规划中／未实现）
+## 5. 打标签与发布（已由 GitHub Actions 自动化）
 
-- `git tag -a v<version> -m "v<version>"`；确认 tag 指向已通过第 1 节核对的提交。
-- 按仓库约定的渠道发布；发布说明附第 1 节核对结论。
-- `npm` 发布凭证本仓库未提供，不由本规程假定。
+- `git tag -a v<version> -m "v<version>"`；确认 tag 指向已通过第 1 节核对的提交；`package.json` 的 `version` 必须与 tag 一致（workflow 会校验，不一致直接失败）。
+- `git push origin v<version>` 触发 `.github/workflows/release.yml`：校验版本 → `pnpm install --frozen-lockfile` → build → check → 随包清单核对 → `npm publish` → 更新 `CHANGELOG.md` 并推回 `main`。
+- 前置条件：仓库 Settings → Secrets and variables → Actions 中设置 `NPM_TOKEN`（npm Automation Token，可绕过 2FA；CI 环境无法完成交互式 2FA）。
+- 发布说明附第 1 节核对结论；workflow 的 Summary 记录发布结果。
 
 ## 6. 发布后复核（`0.3.2` 待用户安装后执行）
 
