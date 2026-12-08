@@ -10,7 +10,8 @@
 - **凭据存储**：Cookie 明文写入 `~/.dsh/dsh-connect-dumate.settings.json`（mode 0600），与 dumate2api 的 `data/web-accounts.json` 同口径；任何公开响应、日志、状态页一律不回显 Cookie 值，UI 只显示账号昵称。
 - **token 管理**：每个账号按需向 `www.dumate.cn/api/dumate/app/token/get` 换发模型 token（提前 5 分钟刷新、并发去重、401 清缓存），双域容灾（`www.dumate.cn` 与 `console.bce.baidu.com`）。
 - **调度模式**：设置页配置「手动选号 / 自动轮询」。手动模式固定使用活跃账号；自动模式从活跃账号起轮询可用账号。
-- **模型目录**：读取最近更新的有效桌面 profile 的 `opencode.json → provider.QianfanPersonalQuota.models`，仅采用文本输出模型的元数据；配置缺失时回退 `model-text`，模型 tab 展示候选项；目录不代表云端调用权限。
+- **模型目录**：读取最近更新的有效桌面 profile 的 `opencode.json → provider.QianfanPersonalQuota.models`，只保留文本输出模型，并按 id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，它需要用来折叠合成条目）；配置缺失时回退 `model-text`，模型 tab 展示候选项；目录不代表云端调用权限。
+- **自动模型**：桌面目录里的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠成两个可选条目——`dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）；通道选在模型层，推理等级只给该通道真实存在的档位：文本三档 Standard / Turbo / Ultra（Turbo、Ultra 为会员档），多模态三档在云端逐字段相同，因此只公布一档、宿主不显示推理等级行。两个条目的档位分别记在设置里。
 
 云端传输参考 [dumate2api 的 web-pool.js / login-browser.js / accounts.js / dumate-web.js（MIT）](https://github.com/wearetheone777/dumate2api/blob/db5c43483334618139464cc467bd28cf7a678004/)，独立实现；Cookie 管理与账号池落地在插件自有设置文件，与 dumate2api 不共享数据。
 
@@ -26,10 +27,10 @@
 
 本项目是一个 DSH 连接插件：把 DuMate 云端模型接入 DSH 的模型选择器；账号页维护云端账号池，模型卡片展示桌面目录中的模型与本地上下文预算。
 
-- **已实现**：`src/` 下 21 个源文件、18 个测试文件（170 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复，`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 检索与签到 CSRF 修复。
-- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池与 `0.3.1`–`0.3.3` 积分签到由 typecheck、170 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
+- **已实现**：`src/` 下 21 个源文件、18 个测试文件（188 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复，`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 检索与签到 CSRF 修复，`0.3.4` 增加模型目录非对话条目过滤与自动模型两通道折叠（按通道档位、文本三档含两档会员）。
+- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池、`0.3.1`–`0.3.3` 积分签到与 `0.3.4` 自动模型折叠由 typecheck、188 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
 - **已实现（协议）**：`src/provider.ts` 把 `reasoning_content` / `reasoning` / `reasoning_text` 映射为独立 `reasoning` 块、把 `content` 映射为 `text` 块，转发 `tools`、`assistant.tool_calls` 与 `tool.tool_call_id`，并把分片 `delta.tool_calls` 合并为 SDK `tool-call` 块；`finish_reason` 分别映射 `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`，usage 在终止 finish 之前派发；缺账号 / token 失效 / 上游 HTTP 错误以标准 `finish {kind:"error"|"aborted", failure}` 上报，不伪装成助手正文。
-- **规划中／未实现**：多模态能力核实、图片输入、自动续跑、DSML、CLI、多模型目录。这些能力不宣称可用。
+- **规划中／未实现**：多模态能力的真实宿主复测、自动续跑、DSML、CLI。多模型目录与按通道档位的自动模型已实现（离线单测 + 构建覆盖）；`dm-auto-model/mm` 的图片输入声明来自桌面目录的 `modalities`，与其它模型一样尚未在真实宿主复测。这些未复测能力不宣称已验证。
 
 | 文件 | 作用 |
 | --- | --- |
@@ -41,7 +42,7 @@
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | 依赖、类型检查、构建与测试配置 |
 | `cordis.patch.yml` | 宿主 bundle 的最小 insert 装配 |
 | `src/` | 插件实现：宿主入口、provider、账号池换票、浏览器登录、目录、上下文预算、设置存储、client 装配、模型卡片、文案、积分查询与签到抽奖 |
-| `tests/` | 170 个用例：积分快照缓存读写与坏条目丢弃、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、六条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、抽奖防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 |
+| `tests/` | 188 个用例：积分快照缓存读写与坏条目丢弃、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、六条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、抽奖防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约、自动模型折叠与按通道档位（目录折叠成两条目、只在多模态条目声明图片输入、任一子 id 启用即条目启用、六条真实 id 不外泄、两通道档位独立存取与旧 `{track,level}` 兼容、档位面板按通道分行且单档通道不画按钮） |
 | `scripts/probe-*.mjs` | 4 个只读探针（不打印 token、不刷新凭据、不写入） |
 | `.gitignore` | 忽略 `node_modules`、`lib/`、凭据与日志 |
 
@@ -51,9 +52,9 @@
 - **账号池**：`src/web-session.ts` 按账号维护 token 运行时（缓存提前 5 分钟刷新、并发共享 inflight、401 清缓存、双域容灾、用户信息读取）；`src/index.ts` 持有账号列表与调度（手动 = 固定活跃账号，自动 = 轮询），`cloudTicket()` 选号取票交给 adapter，401 时 `invalidateAccount()` 只清对应账号。
 - **登录流程**：`src/login-service.ts` 用 `playwright-core` 复用系统浏览器（Edge / Chrome / 环境变量 `DUMATE_BROWSER_PATH`），每次登录用全新临时 profile，打开百度账号登录页并在登录完成后抓取 `BDUSS` + `bce-long-term-sessionid`；无显示环境返回 `no-display`。
 - **凭据与隐私**：Cookie 只存在于账号池设置文件（mode 0600）与进程内存之间，任何公开响应都不回显；状态页只投影 `uid` / `nickname` / 状态 / 活跃标记。token 全程内存、不落盘。
-- **保存与连接**：设置文件采用闭合白名单（`enabledModelIds` / `contextBudgets` / `accountRefreshSeconds` / `accounts` / `scheduleMode` / `activeAccountId`），`SAVE_ROUTE` 与 `CONNECT_ROUTE` 均用局部合并写入；账号增删、启停、选号、调度都走 `CONNECT_ROUTE`，写操作要求回环 Host/Origin 与 `x-dsh-dumate-write` 专用头。宿主入口 `settingsNs` 固定为独立的 `CORDIS_ROW_ID = dsh-connect-dumate`。
+- **保存与连接**：设置文件采用闭合白名单（`enabledModelIds` / `contextBudgets` / `autoLevels` / `accountRefreshSeconds` / `accounts` / `scheduleMode` / `activeAccountId`），`SAVE_ROUTE` 与 `CONNECT_ROUTE` 均用局部合并写入；账号增删、启停、选号、调度都走 `CONNECT_ROUTE`，写操作要求回环 Host/Origin 与 `x-dsh-dumate-write` 专用头。宿主入口 `settingsNs` 固定为独立的 `CORDIS_ROW_ID = dsh-connect-dumate`。
 - **设置页 tab 化**：卡片按「账号 / 模型 / 能力 / 诊断」四个 `role=tab` 面板组织。账号 tab = 账号池列表 +「添加账号」+ Cookie 回退输入 + 调度配置；模型 tab = 目录中的模型 与本地上下文预算；能力 tab = 账号刷新频率；诊断 tab 只读展示云端连接、基址、模型数与检测状态。
-- **模型管理卡片**：模型目录来自桌面配置；`src/context-budget.ts` 规则不变——最大上下文 ≤ 200K 时固定使用最大值；> 200K 时默认 200K、可切到模型最大值；上限未知则不显示预算控件。
+- **模型管理卡片**：模型目录来自桌面配置，自动模型的两个通道条目排在列表最前；`src/context-budget.ts` 规则不变——最大上下文 ≤ 200K 时固定使用最大值；> 200K 时默认 200K、可切到模型最大值；上限未知则不显示预算控件。自动档位面板按通道分行，单档通道只提示「该通道只有一个档位」，不画无效档位按钮。
 - **溯源随包**：`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md` 均在 `package.json` 的 `files` 白名单中；`npm pack --dry-run --json` 实测条目随包。
 
 ## 安装与构建
@@ -72,6 +73,7 @@
 | `activeAccountId` | 手动模式的活跃账号 id；缺省取首个可用账号 | 已实现（0.3.0） |
 | `enabledModelIds` | 模型启用清单，由卡片显式保存；仅展示已保存的勾选项；未配置或清单为空时不展示模型 | 已实现 |
 | `contextBudgets` | 逐模型本地 DSH 上下文预算；只保存「模型最大值」档，缺省或 200K 档不存条目 | 已实现 |
+| `autoLevels` | 自动模型两个通道各自的默认档位，形如 `{ text: "L0"\|"L1"\|"L2", mm: 同上 }`；缺省 `{text:"L0",mm:"L0"}`；旧版 `autoModel: {track,level}` 与 `autoModel` 键仍可读取，写盘一律用新键 | 已实现 |
 | `accountRefreshSeconds` | 账号状态主动刷新间隔（秒）；下拉档位 `0`（关闭）/ `15` / `30` / `60` / `300`，缺省 `60`；`0` 关闭轮询后账号页仍可手动刷新 | 已实现 |
 | `DUMATE_BROWSER_PATH` | 内置登录使用的浏览器可执行文件路径；缺省依次探测 Edge / Chrome，最后回退 `playwright-core` 自带 Chromium | 已实现（0.3.0） |
 | `connection` / `source` / `accounts` / `login` | `STATUS` / `CATALOG` 的公开快照字段：`connection` 为 `{mode:"cloud",baseUrl,configured,accountCount,activeAccountId}`，`accounts` 为账号公开投影数组，`login` 为登录流程状态（idle/running/success/failed） | 已实现（0.3.0） |
@@ -103,7 +105,7 @@
 
 ## 工作原理
 
-`src/index.ts`（宿主注册、五条回环路由、账号池装配、登录流程、调度、`cloudTicket` 选号取票、settingsNs 固定为独立行 id）→ `src/provider.ts`（`LlmAdapter` 子类、思考/输出分离、工具调用与 SSE、401 失效单账号）→ `src/web-session.ts`（按账号换票 / 用户信息 / 公开投影，双域容灾）→ `src/login-service.ts`（playwright-core 弹窗登录、抓取 BDUSS + 会话 Cookie）→ `src/settings-store.ts`（六字段闭合白名单 + 原子写 0600 + 账号去重）→ `src/catalog.ts`（上游字段解析 + 预算换算）→ `src/context-budget.ts`（200K 规则）→ `src/connection.ts`（回环护栏）；浏览器侧 `src/client.ts`（`inject = ["slots", "locale"]`，locale / keyed 插槽 / settings.models.footer 装配）→ `src/model-card.tsx`（账号/模型/能力/诊断四 tab，404/503 退避重试）→ `src/card-state.ts`（草稿/预算/显式保存状态机）。`src/credentials.ts` 与 `src/native-modality.ts` 分别负责脱敏与「待核实」口径。所有源文件按 `docs/DESIGN.md` §5.3 带三字段头。
+`src/index.ts`（宿主注册、六条回环路由、账号池装配、登录流程、调度、`cloudTicket` 选号取票、settingsNs 固定为独立行 id）→ `src/provider.ts`（`LlmAdapter` 子类、思考/输出分离、工具调用与 SSE、401 失效单账号）→ `src/web-session.ts`（按账号换票 / 用户信息 / 公开投影，双域容灾）→ `src/login-service.ts`（playwright-core 弹窗登录、抓取 BDUSS + 会话 Cookie）→ `src/settings-store.ts`（七字段闭合白名单 + 原子写 0600 + 账号去重）→ `src/catalog.ts`（上游字段解析 + 预算换算）→ `src/context-budget.ts`（200K 规则）→ `src/connection.ts`（回环护栏）；浏览器侧 `src/client.ts`（`inject = ["slots", "locale"]`，locale / keyed 插槽 / settings.models.footer 装配）→ `src/model-card.tsx`（账号/模型/能力/诊断四 tab，404/503 退避重试）→ `src/card-state.ts`（草稿/预算/显式保存状态机）。`src/credentials.ts` 与 `src/native-modality.ts` 分别负责脱敏与「待核实」口径。所有源文件按 `docs/DESIGN.md` §5.3 带三字段头。
 
 ## 目录结构
 

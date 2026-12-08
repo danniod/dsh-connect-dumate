@@ -17,18 +17,19 @@ import {
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
   SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
-  type DumateModel, type DumateCatalogSnapshot,
+  AUTO_MODEL_FIELD, levelsOf,
+  type AutoLevels, type DumateModel, type DumateCatalogSnapshot,
   type CloudAccount, type CloudAccountPublic, type CloudLoginState,
   type CloudConnectionSnapshot, type ScheduleMode, type PointsSnapshot,
 } from "./contract";
 import { readDesktopCatalog } from "./desktop-catalog";
 import { parseUpstreamConfig, summariseCatalog, toDiscoveredModels } from "./catalog";
 import { normaliseContextBudgets, strictContextBudgets } from "./context-budget";
-import { DumateAdapter } from "./provider";
+import { DumateAdapter, type AttachmentImageReader } from "./provider";
 import { LOOPBACK_HOSTS } from "./connection";
 import {
   readStoredSettings, patchStoredSettings, settingsFilePath,
-  normaliseAccountCookie, normaliseScheduleMode, bdussTail, MAX_ACCOUNTS,
+  normaliseAccountCookie, normaliseScheduleMode, normaliseAutoLevels, bdussTail, MAX_ACCOUNTS,
 } from "./settings-store";
 import { createCloudTokenPool, type WebUserInfo } from "./web-session";
 import { readPoints, readPointsSummary, checkIn, drawAfterCheckIn, type PointsSummary } from "./points-api";
@@ -68,6 +69,11 @@ interface HostContext {
   effect(execute: () => () => void, label?: string): unknown;
   inject(deps: string[], callback: (ctx: HostContext) => void): unknown;
   on?(event: string, listener: (value: unknown) => void): unknown;
+  /**
+   * 缺省服务安全读取。attachments 只在 mm 档需要（把 image 块解成 base64 上行），
+   * 未安装时返回 undefined，图片降级为占位文本而不是让整条请求失败。
+   */
+  get?(name: string): unknown;
   /** Loader 条目 id 刻意不参与 settingsNs：Cordis 行 id 恒为独立的 CORDIS_ROW_ID。 */
   logger?: { error(...args: unknown[]): void; warn(...args: unknown[]): void };
 }
@@ -169,6 +175,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   const supplied = (config as Record<string, unknown> | null) ?? {};
   let enabledIds: readonly string[] = stored.enabledModelIds ?? [];
   let contextBudgets: Readonly<Record<string, number>> | undefined = stored.contextBudgets;
+  let autoLevels: AutoLevels = levelsOf(stored.autoLevels);
   if (contextBudgets === undefined) {
     contextBudgets = normaliseContextBudgets(supplied[CONTEXT_BUDGETS_FIELD]);
   }
@@ -289,6 +296,9 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
 
   const adapter = new DumateAdapter({
     enabledModelIds: () => enabledIds,
+    autoLevels: () => autoLevels,
+    // 附件服务按需延迟读取：插件装配期宿主不一定已挂上 attachments，取不到就走占位文本降级。
+    attachments: () => ctx.get?.("attachments") as AttachmentImageReader | undefined,
     cloudTicket: async () => {
       const account = pickAccount();
       if (account === null) return null;
@@ -495,6 +505,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       [ACCOUNT_REFRESH_FIELD]: accountRefresh,
       [SCHEDULE_MODE_FIELD]: scheduleMode,
       [ACTIVE_ACCOUNT_ID_FIELD]: activeAccountId,
+      [AUTO_MODEL_FIELD]: autoLevels,
       provider: DUMATE_PROVIDER,
       catalogFromCache,
       login: loginState,
@@ -765,15 +776,25 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       return;
     }
     const refreshPatch = rawRefresh === undefined ? {} : { [ACCOUNT_REFRESH_FIELD]: rawRefresh as number };
+    const rawAuto = fields[AUTO_MODEL_FIELD];
+    const normalisedAuto = rawAuto === undefined ? undefined : normaliseAutoLevels(rawAuto);
+    if (rawAuto !== undefined && normalisedAuto === undefined) {
+      json(res, 400, { ok: false, error: "invalid autoLevels" });
+      return;
+    }
+    const autoPatch = normalisedAuto === undefined ? {}
+      : { [AUTO_MODEL_FIELD]: normalisedAuto };
     try {
-      // 局部合并：保存启用清单/预算/刷新频率时不擦掉已持久化的账号池。
+      // 局部合并：保存启用清单/预算/刷新频率/自动档位时不擦掉已持久化的账号池。
       const committed = patchStoredSettings({
         [ENABLED_MODEL_IDS_FIELD]: value as string[],
         [CONTEXT_BUDGETS_FIELD]: budgets,
         ...refreshPatch,
+        ...autoPatch,
       }, storePath);
       enabledIds = committed.enabledModelIds ?? [];
       contextBudgets = committed.contextBudgets;
+      autoLevels = levelsOf(committed.autoLevels);
       if (committed.accountRefreshSeconds !== undefined) accountRefresh = committed.accountRefreshSeconds;
       schedulePointsRefresh();
       publishCatalog();
@@ -783,6 +804,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
           [ENABLED_MODEL_IDS_FIELD]: committed.enabledModelIds ?? [],
           [CONTEXT_BUDGETS_FIELD]: committed.contextBudgets ?? {},
           [ACCOUNT_REFRESH_FIELD]: committed.accountRefreshSeconds ?? accountRefresh,
+          [AUTO_MODEL_FIELD]: levelsOf(committed.autoLevels),
         },
       });
     } catch {

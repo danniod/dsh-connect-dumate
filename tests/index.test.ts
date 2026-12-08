@@ -608,6 +608,7 @@ describe("host entry", () => {
       ok: true, value: {
         [ENABLED_MODEL_IDS_FIELD]: ["a", "b"], [CONTEXT_BUDGETS_FIELD]: {},
         [ACCOUNT_REFRESH_FIELD]: DEFAULT_ACCOUNT_REFRESH,
+        autoLevels: { text: "L0", mm: "L0" },
       },
     });
     expect(JSON.parse(readFileSync(settingsFile, "utf8"))).toEqual({ [ENABLED_MODEL_IDS_FIELD]: ["a", "b"] });
@@ -631,6 +632,7 @@ describe("host entry", () => {
       ok: true, value: {
         [ENABLED_MODEL_IDS_FIELD]: ["ernie-pro"], [CONTEXT_BUDGETS_FIELD]: { "ernie-pro": 1000000 },
         [ACCOUNT_REFRESH_FIELD]: DEFAULT_ACCOUNT_REFRESH,
+        autoLevels: { text: "L0", mm: "L0" },
       },
     });
     expect(JSON.parse(readFileSync(settingsFile, "utf8"))).toEqual({

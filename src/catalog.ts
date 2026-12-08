@@ -7,7 +7,16 @@
  *             0.2.0 新增本机运行时 opencode.json 的 provider.*.models 字典解析（过滤非聊天用途、按 id 去重）与 /provider 回退解析；
  *             /provider 的精简条目没有 modalities，回退时只看输出上限与用途过滤，不猜测多模态。
  */
-import { DUMATE_PROVIDER, type DumateModel } from "./contract";
+import {
+  AUTO_MODEL_TRACKS,
+  DUMATE_PROVIDER,
+  autoChoiceOfId,
+  autoGroupIdOf,
+  autoGroupName,
+  autoLevelsOf,
+  type AutoModelTrack,
+  type DumateModel,
+} from "./contract";
 import { effectiveContextWindow } from "./context-budget";
 
 const HOLDER_KEYS = ["models", "modelList", "list", "items", "data"];
@@ -89,7 +98,9 @@ export function parseUpstreamConfig(payload: unknown): readonly DumateModel[] {
       reasoningTiers: tiers,
       reasoning: tiers.length > 0 || reasoningFlag === true,
       multimodalFlag,
-      rawFieldKeys: Object.keys(rec)
+      rawFieldKeys: Object.keys(rec),
+      auto: autoChoiceOfId(id),
+      autoGroup: null,
     });
   }
   return out;
@@ -99,13 +110,49 @@ export function parseUpstreamConfig(payload: unknown): readonly DumateModel[] {
 export const LOCAL_MODEL_EXCLUDE = /embed|rerank|ocr|mock|routing|validate|ppt|meeting|wiki|followup|artifact|image|mm|gui|aiassist|reason-summary|tm-|auto-model/i;
 export const LOCAL_MODEL_LIMIT = 200;
 
+/**
+ * 「自动」合成条目：每个通道折叠成一个可选模型，选择器只见到 dm-auto-model/text 与
+ * dm-auto-model/mm 两个 id。窗口/输出上限取该通道各档最大值；能否收图按真实子档取并集
+ * （mm 的六档 input 都含 image，text 通道实际也声明了 image，但只有 mm 条目对外声明可收图）。
+ */
+export function autoGroupModels(models: readonly DumateModel[]): readonly DumateModel[] {
+  const groups = models.filter((model) => model.auto !== null);
+  const out: DumateModel[] = [];
+  for (const track of AUTO_MODEL_TRACKS) {
+    const members = groups.filter((model) => model.auto?.track === track);
+    if (members.length === 0) continue;
+    const windows = members.map((model) => model.contextWindow)
+      .filter((value): value is number => value !== null);
+    const outputs = members.map((model) => model.maxOutputTokens)
+      .filter((value): value is number => value !== null);
+    out.push({
+      id: autoGroupIdOf(track),
+      name: autoGroupName(track),
+      cli: false,
+      creditMultiplier: null,
+      contextWindow: windows.length === 0 ? null : Math.max(...windows),
+      maxOutputTokens: outputs.length === 0 ? null : Math.max(...outputs),
+      reasoningTiers: autoLevelsOf(track),
+      reasoning: autoLevelsOf(track).length > 1,
+      multimodalFlag: track === "mm",
+      rawFieldKeys: [],
+      auto: null,
+      autoGroup: track,
+    });
+  }
+  return out;
+}
+
 /** /provider 的精简条目没有 modalities 字段；回退解析时只看输出上限与用途过滤，不猜测多模态。 */
-function modelFromLocalEntry(key: string, raw: unknown, allowMissingModalities: boolean, quota = false): DumateModel | null {
+function modelFromLocalEntry(key: string, raw: unknown, allowMissingModalities: boolean): DumateModel | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   const id = typeof rec.id === "string" && rec.id.length > 0 ? rec.id : key;
   if (typeof id !== "string" || id.length === 0) return null;
-  if (!quota && (LOCAL_MODEL_EXCLUDE.test(key) || LOCAL_MODEL_EXCLUDE.test(id))) return null;
+  // 自动模型子项必须保留（否则合成条目没有原始档位可折叠）；其余一律按用途过滤。
+  // quota 源（云端 /provider）和本地源共用同一套规则：非对话模型不进目录。
+  const auto = autoChoiceOfId(id);
+  if (auto === null && (LOCAL_MODEL_EXCLUDE.test(key) || LOCAL_MODEL_EXCLUDE.test(id))) return null;
   const limit = rec.limit && typeof rec.limit === "object" && !Array.isArray(rec.limit)
     ? rec.limit as Record<string, unknown> : {};
   const output = limit.output;
@@ -131,6 +178,8 @@ function modelFromLocalEntry(key: string, raw: unknown, allowMissingModalities: 
     reasoning: false,
     multimodalFlag: outputModalities.length === 0 ? null : inputModalities.includes("image"),
     rawFieldKeys: Object.keys(rec),
+    auto,
+    autoGroup: null,
   };
 }
 
@@ -139,7 +188,7 @@ export function parsePersonalQuotaModels(payload: unknown): readonly DumateModel
   if (!entries || typeof entries !== "object" || Array.isArray(entries)) return undefined;
   const models = new Map<string, DumateModel>();
   for (const [key, raw] of Object.entries(entries)) {
-    const model = modelFromLocalEntry(key, raw, false, true);
+    const model = modelFromLocalEntry(key, raw, false);
     if (model && !models.has(model.id)) models.set(model.id, { ...model, rawFieldKeys: [] });
   }
   return [...models.values()];
@@ -206,19 +255,34 @@ export function toDiscoveredModels(
   enabledIds?: readonly string[],
   contextBudgets?: Readonly<Record<string, number>>
 ): readonly DiscoveredModel[] {
+  // 启用清单里可能同时存着合成 id 与其任一真实子 id（旧设置或宿主侧回写），两者都算启用。
   const enabled = enabledIds === undefined ? undefined : new Set(enabledIds);
-  return models
-    .filter((m) => enabled === undefined || enabled.has(m.id))
-    .map((m) => {
-      const window = effectiveContextWindow(m.contextWindow, contextBudgets?.[m.id]);
-      return {
-        id: m.id,
-        name: displayNameOf(m),
-        ...(window !== null ? { contextWindow: window } : {}),
-        ...(m.maxOutputTokens !== null ? { maxTokens: m.maxOutputTokens } : {}),
-        inputModalities: ["text"]
-      };
-    });
+  const groups = autoGroupModels(models);
+  const visible: DumateModel[] = models.filter((m) => m.auto === null && m.autoGroup === null);
+  visible.unshift(...groups);
+  const enabledOf = (m: DumateModel): boolean => {
+    if (enabled === undefined) return true;
+    if (m.autoGroup !== null) {
+      const track = m.autoGroup;
+      return enabled.has(m.id)
+        || models.some((child) => child.auto?.track === track && enabled.has(child.id));
+    }
+    return enabled.has(m.id);
+  };
+  return visible.filter(enabledOf).map((m) => {
+    const window = effectiveContextWindow(m.contextWindow, contextBudgets?.[m.id]);
+    return {
+      id: m.id,
+      name: displayNameOf(m),
+      ...(window !== null ? { contextWindow: window } : {}),
+      ...(m.maxOutputTokens !== null ? { maxTokens: m.maxOutputTokens } : {}),
+      // 只有多模态「自动」条目声明可收图；纯文本条目与其它模型一律保守声明 text，
+      // 目录里的 image 声明未经上游验证，误报会让宿主把图直接推上去。
+      inputModalities: m.autoGroup !== null && m.multimodalFlag === true
+        ? (["text", "image"] as const)
+        : (["text"] as const),
+    };
+  });
 }
 
 export function summariseCatalog(models: readonly DumateModel[]): { totalModels: number; cliModels: number } {

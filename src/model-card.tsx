@@ -12,6 +12,9 @@ import {
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
   SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
+  AUTO_MODEL_FIELD, AUTO_MODEL_LEVEL_LABELS, AUTO_MODEL_TRACKS, AUTO_MODEL_VIP_LEVELS,
+  DEFAULT_AUTO_LEVELS, autoGroupIdOf, autoLevelsOf, autoTrackOfGroupId, levelsOf,
+  type AutoLevels, type AutoModelLevel, type AutoModelTrack,
   type DrawResult, type CardCopy, type DumateCatalogSnapshot, type SettingsPanel,
   type CloudAccountPublic, type CloudLoginState, type CloudConnectionSnapshot, type ScheduleMode,
   type PointsExpiry, type PointsSnapshot,
@@ -21,7 +24,7 @@ import {
 } from "./context-budget";
 import {
   STATUS_RETRY_BASE_MS, classifyRouteReadiness, nextRetryDelay,
-  initialCardState, refreshCard, toggleCard, setBudget, saveCard, discardCard,
+  initialCardState, refreshCard, toggleCard, setBudget, setAutoLevel, saveCard, discardCard,
   sameBudgets, type CardState, type RouteReply,
 } from "./card-state";
 
@@ -102,6 +105,18 @@ function refreshOf(value: unknown): number {
   const raw = fieldOf(value, ACCOUNT_REFRESH_FIELD);
   return (typeof raw === "number" && (ACCOUNT_REFRESH_OPTIONS as readonly number[]).includes(raw))
     ? raw : DEFAULT_ACCOUNT_REFRESH;
+}
+
+/** 会员专享档位（L1/L2）：只用来说明文案，不影响取值。 */
+function isVipLevel(level: AutoModelLevel): boolean {
+  return (AUTO_MODEL_VIP_LEVELS as readonly AutoModelLevel[]).includes(level);
+}
+
+/** 从 STATUS / 保存回读里解析两个通道的档位；缺项或非法项各自回落到默认档。 */
+function levelsFromField(value: unknown): AutoLevels {
+  const raw = fieldOf(value, AUTO_MODEL_FIELD);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return DEFAULT_AUTO_LEVELS;
+  return levelsOf(raw as AutoLevels);
 }
 
 function accountsOf(value: unknown): CloudAccountPublic[] {
@@ -226,8 +241,9 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     // 频率未在编辑中时才用已保存值刷新，避免轮询覆盖草稿。
     setAccountRefresh((currentDraft) => currentDraft === savedRefresh ? refreshOf(status) : currentDraft);
     setSavedRefresh(refreshOf(status));
+    const savedAuto = levelsFromField(status);
     setState((previous) => refreshCard(
-      previous.dirty ? previous : initialCardState(savedIds, savedBudgets), ids,
+      previous.dirty ? previous : initialCardState(savedIds, savedBudgets, savedAuto), ids,
     ));
   }, [savedRefresh, savedSchedule]);
 
@@ -314,6 +330,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
           [ENABLED_MODEL_IDS_FIELD]: [...next.saved],
           [CONTEXT_BUDGETS_FIELD]: { ...next.budgets },
           [ACCOUNT_REFRESH_FIELD]: accountRefresh,
+          [AUTO_MODEL_FIELD]: { ...next.autoLevels },
         }),
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
@@ -322,10 +339,12 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
       const committed = enabledIdsOf(detail.value);
       const committedBudgets = budgetsOf(detail.value);
       const committedRefresh = refreshOf(detail.value);
+      const committedAuto = levelsFromField(detail.value);
       if (committed.length !== next.saved.length
         || committed.some((id, i) => id !== next.saved[i])
         || !sameBudgets(committedBudgets, next.budgets)
-        || committedRefresh !== accountRefresh) {
+        || committedRefresh !== accountRefresh
+        || committedAuto.text !== next.autoLevels.text || committedAuto.mm !== next.autoLevels.mm) {
         throw new Error("read-back mismatch");
       }
       setState(next);
@@ -532,6 +551,8 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const selectedExpiry = selectedDisplay === null ? null : expiringLabel(selectedDisplay.expiring, t);
   const statusLabel = error ?? (retrying ? t("retrying") : allDirty ? t("dirty") : t("clean"));
   const models = catalog?.models ?? [];
+  // 只显示目录里真实存在的「自动」通：catalog 折叠出哪条通道，这里才画哪一块。
+  const autoTracks = AUTO_MODEL_TRACKS.filter((track) => models.some((model) => model.id === autoGroupIdOf(track)));
   const modeLabel = connection?.mode === "cloud" ? "cloud" : t("unconfigured");
 
   const accountsPanel = (
@@ -690,6 +711,36 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
           );
         })}
       </section>
+      {catalog !== null && autoTracks.length > 0 && (
+        <section aria-label={autoGroupIdOf("text")} className="dm-block dm-auto-model">
+          <h3>{t("autoModelTitle")}</h3>
+          <p className="dm-hint">{t("autoHint")}</p>
+          {autoTracks.map((track) => {
+            const levels = autoLevelsOf(track);
+            const current = state.autoLevels[track];
+            return (
+              <div key={track} className="dm-auto-track">
+                <div className="dm-auto-track-head">
+                  <code>{autoGroupIdOf(track)}</code>
+                  <span>{track === "text" ? t("autoTrackText") : t("autoTrackMm")}</span>
+                  {levels.length < 2 ? <span className="dm-hint">{t("autoFixedLevel")}</span> : null}
+                </div>
+                {levels.length < 2 ? null : (
+                  <div className="dm-row">
+                    {levels.map((level) => (
+                      <button key={level} type="button"
+                        className={"dm-auto-option" + (current === level ? " dm-active" : "")}
+                        onClick={() => setState((p) => setAutoLevel(p, track, level))}>
+                        {AUTO_MODEL_LEVEL_LABELS[level]}{isVipLevel(level) ? " · " + t("autoVip") : ""}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
       {catalog === null ? <p>{retrying ? t("retrying") : t("empty")}</p> : (
         <table>
           <thead><tr>

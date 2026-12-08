@@ -9,18 +9,26 @@
  *             并按 finish_reason 映射 stop / tool-calls / max-tokens / error；usage 在终止 finish 之前发出；
  *             缺账号 / 传输失败 / 上游 HTTP 错误一律以标准 finish error / aborted 报告，不伪装成助手回答。
  */
-import { LlmAdapter, type FinishReason, type GenerateOptions, type LlmModelInfo, type StreamChunk, type TokenUsage, type ToolCallId, type ToolSchema } from "@deepseek-ai/dsh-llm";
-import { DUMATE_PROVIDER, CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL, PLUGIN_NAME } from "./contract";
-import type { DumateModel } from "./contract";
+import { LlmAdapter, ReasoningEffortId, type FinishReason, type GenerateOptions, type LlmModelInfo, type LlmResolvedModelInfo, type StreamChunk, type TokenUsage, type ToolCallId, type ToolSchema } from "@deepseek-ai/dsh-llm";
+import { DUMATE_PROVIDER, CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL, PLUGIN_NAME, autoLevelName, autoLevelsOf, autoModelId, autoTrackOfGroupId, levelOf } from "./contract";
+import type { AutoLevels, AutoModelLevel, AutoModelTrack, DumateModel } from "./contract";
+import { toDiscoveredModels, autoGroupModels } from "./catalog";
 
 export interface DumateProviderOptions {
   enabledModelIds?: () => readonly string[] | undefined;
+  /** 「自动」模型当前档位：宿主侧从设置里读出，缺省 text.L0。 */
+  autoLevels?: () => AutoLevels | undefined;
   /** 显式注入的取环境函数；云端直连不再读环境，保留仅为兼容旧测试。 */
   env?: (name: string) => string | undefined;
   /** 显式注入的 fetch；缺省用全局 fetch。 */
   fetchImpl?: typeof fetch;
   /** 云端取票：宿主侧账号池每次调用返回「当前选号账号 + 模型 token」；无账号返回 null。 */
   cloudTicket?: () => Promise<{ accountId: string; token: string } | null>;
+  /**
+   * 附件服务：mm 档把图片块读成 base64 上行时才需要。
+   * 缺省时图片降级为占位文本，请求本身依然成立。
+   */
+  attachments?: () => AttachmentImageReader | undefined;
   /** 上游 401 时通知宿主侧账号池把该账号 token 置为失效。 */
   invalidateAccount?: (accountId: string) => void;
   /** 显式注入的目录读取；保留给宿主侧装配使用。 */
@@ -38,6 +46,48 @@ function toolCallId(id: string): ToolCallId {
   return id as ToolCallId;
 }
 
+/**
+ * 把图片块转成上游 OpenAI 兼容内容只需要附件服务里这一个方法；
+ * 用结构类型声明，避免插件对外部包的运行时依赖或模块解析路径形成硬耦合。
+ * 参数位用 `never`：任何一个具体 ref 类型都能传进来，实现方的真实签名依旧可赋值。
+ */
+export interface AttachmentImageReader {
+  readImageRequest(
+    ref: never,
+    target: { width: number; height: number; maxBytes: number },
+    signal?: AbortSignal,
+  ): Promise<{ data: Uint8Array; mediaType: string }>;
+}
+
+/** 图片块里承载的持久化引用；字段口径与 dsh-attachment 的 ImageAttachmentRef 一致。 */
+interface ImageRefLike {
+  attachmentId: string;
+  mediaType: string;
+  bytes: number;
+  width: number;
+  height: number;
+}
+
+/** 请求期图片上限：保持源尺寸，单图不超过 1 MiB，缩放与重编码交给附件服务。 */
+const REQUEST_IMAGE_MAX_BYTES = 1048576;
+
+type UpstreamContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+/** 上行消息的内容投影所需上下文：档位是否吃图、附件服务、以及请求取消信号。 */
+interface ImagePorter {
+  /** 用户消息里的图是否上行：六档 input 都声明支持 image，所以恒为 true。 */
+  allowImages: boolean;
+  /**
+   * 工具结果里的图是否上行。云端目录里只有 mm 档的 tool_result 声明了 image，
+   * text 档送图会被上游拒掉或静默丢弃，所以这里必须按档位区分。
+   */
+  allowToolImages: boolean;
+  attachments: AttachmentImageReader | undefined;
+  signal: AbortSignal | undefined;
+}
+
 function blockText(content: unknown, type: "text" | "reasoning"): string {
   if (typeof content === "string") return type === "text" ? content : "";
   if (!Array.isArray(content)) return "";
@@ -53,6 +103,15 @@ function blockText(content: unknown, type: "text" | "reasoning"): string {
 
 function textOf(content: unknown): string {
   return blockText(content, "text");
+}
+
+/**
+ * 工具结果里能否带图，只看目录里 mm 档。
+ * 上游目录把 tool_result 写成 modalities 之外的独立字段，本地 DumateModel 没有对应位，
+ * 所以这里沿用唯一稳定的判据：只有 mm 通道的档位接受工具图片。
+ */
+function toolImagesOf(model: DumateModel | undefined): boolean {
+  return model?.auto?.track === "mm";
 }
 
 function reasoningOf(content: unknown): string {
@@ -94,7 +153,85 @@ function toolCallsOf(content: unknown): UpstreamToolCall[] {
 
 type UpstreamMessage = Record<string, unknown>;
 
-function toUpstreamMessages(options: GenerateOptions): UpstreamMessage[] {
+/** 从图片块里取出可读的持久化引用；offloaded 块和结构不符的块都返回 null。 */
+function imageRefOf(block: unknown): ImageRefLike | null {
+  if (!block || typeof block !== "object") return null;
+  const part = block as { type?: unknown; attachment?: unknown; offloaded?: unknown };
+  if (part.type !== "image" || part.offloaded === true) return null;
+  const att = part.attachment;
+  if (!att || typeof att !== "object") return null;
+  const ref = att as { attachmentId?: unknown; mediaType?: unknown; bytes?: unknown; width?: unknown; height?: unknown };
+  if (typeof ref.attachmentId !== "string" || ref.attachmentId.length === 0) return null;
+  if (typeof ref.mediaType !== "string" || ref.mediaType.length === 0) return null;
+  const width = typeof ref.width === "number" && ref.width > 0 ? ref.width : 0;
+  const height = typeof ref.height === "number" && ref.height > 0 ? ref.height : 0;
+  if (width === 0 || height === 0) return null;
+  return {
+    attachmentId: ref.attachmentId,
+    mediaType: ref.mediaType,
+    bytes: typeof ref.bytes === "number" ? ref.bytes : 0,
+    width,
+    height,
+  };
+}
+
+/** 图片块的模型可见占位文本：带上附件 id 与尺寸，便于模型感知「这里原本有一张图」。 */
+function imagePlaceholderText(ref: ImageRefLike | null): string {
+  if (ref === null) return "[image omitted]";
+  return "[image " + ref.mediaType + " " + String(ref.width) + "x" + String(ref.height) + " id=" + ref.attachmentId + "]";
+}
+
+/**
+ * 图片块 → OpenAI 兼容 data URL。
+ * 读取失败（服务缺失、附件损坏、超限）一律返回 null，由调用方降级成占位文本，
+ * 而不是让整条请求失败——丢一张图好过让用户看到一次无法解释的报错。
+ */
+async function imageDataUrlOf(ref: ImageRefLike, porter: ImagePorter): Promise<string | null> {
+  if (porter.attachments === undefined) return null;
+  try {
+    const version = await porter.attachments.readImageRequest(ref as never, {
+      width: ref.width,
+      height: ref.height,
+      maxBytes: REQUEST_IMAGE_MAX_BYTES,
+    }, porter.signal);
+    return "data:" + version.mediaType + ";base64," + Buffer.from(version.data).toString("base64");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 一条消息的内容投影成上游 content。
+ * 只有纯文本时退回字符串（兼容性最好）；一旦出现图片就升级成 parts 数组。
+ * `allowImages` 由调用方按「用户消息 / 工具结果」分别决定：读不到图时降级成占位文本，
+ * 而不是丢块或抛错——上下文完整性优先于图本身。
+ */
+async function contentOf(content: unknown, porter: ImagePorter, allowImages: boolean): Promise<string | UpstreamContentPart[]> {
+  if (!Array.isArray(content)) return textOf(content);
+  const parts: UpstreamContentPart[] = [];
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const part = block as { type?: unknown; text?: unknown };
+    if (part.type === "text" && typeof part.text === "string" && part.text.length > 0) {
+      parts.push({ type: "text", text: part.text });
+      continue;
+    }
+    if (part.type !== "image") continue;
+    const ref = imageRefOf(block);
+    const url = allowImages && ref !== null ? await imageDataUrlOf(ref, porter) : null;
+    if (url === null) {
+      parts.push({ type: "text", text: imagePlaceholderText(ref) });
+      continue;
+    }
+    parts.push({ type: "image_url", image_url: { url } });
+  }
+  if (parts.every((part) => part.type === "text")) {
+    return parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+  }
+  return parts;
+}
+
+async function toUpstreamMessages(options: GenerateOptions, porter: ImagePorter): Promise<UpstreamMessage[]> {
   const result: UpstreamMessage[] = [];
   if (typeof options.system === "string" && options.system.length > 0) {
     result.push({ role: "system", content: options.system });
@@ -102,9 +239,15 @@ function toUpstreamMessages(options: GenerateOptions): UpstreamMessage[] {
   for (const message of options.messages) {
     const raw = message as { role?: unknown; content?: unknown; toolCallId?: unknown; source?: { callId?: unknown } };
     const role = raw.role;
-    if (role === "system" || role === "developer" || role === "user") {
+    if (role === "system" || role === "developer") {
       const text = textOf(raw.content);
-      if (text.length > 0) result.push({ role: role === "user" ? "user" : "system", content: text });
+      if (text.length > 0) result.push({ role: "system", content: text });
+      continue;
+    }
+    if (role === "user") {
+      const content = await contentOf(raw.content, porter, porter.allowImages);
+      const empty = typeof content === "string" ? content.length === 0 : content.length === 0;
+      if (!empty) result.push({ role: "user", content });
       continue;
     }
     if (role === "assistant") {
@@ -119,10 +262,14 @@ function toUpstreamMessages(options: GenerateOptions): UpstreamMessage[] {
       continue;
     }
     if (role === "tool") {
-      const text = textOf(raw.content);
+      // 工具结果里的图片是 mm 档存在的理由：text 档把它降级成占位文本。
+      const content = await contentOf(raw.content, porter, porter.allowToolImages);
       const sourceId = raw.source && typeof raw.source.callId === "string" ? raw.source.callId : "";
       const id = typeof raw.toolCallId === "string" && raw.toolCallId.length > 0 ? raw.toolCallId : sourceId;
-      result.push({ role: "tool", content: text.length > 0 ? text : "(no tool output)", tool_call_id: id });
+      const payload = typeof content === "string"
+        ? (content.length > 0 ? content : "(no tool output)")
+        : content;
+      result.push({ role: "tool", content: payload, tool_call_id: id });
       continue;
     }
   }
@@ -398,21 +545,77 @@ export class DumateAdapter extends LlmAdapter {
     return { id: provider, name: PLUGIN_NAME };
   }
 
+  /**
+   * 请求时档位：会话里显式选的 effort（该通道真实存在的档位 id）优先，
+   * 其次设置页持久化的档位，都会收敛到该通道真实存在的档位（mm 只有 L0）。
+   */
+  private levelChoiceOf(track: AutoModelTrack, reasoningEffort: string | undefined): AutoModelLevel {
+    const levels = autoLevelsOf(track);
+    if (levels.includes(reasoningEffort as AutoModelLevel)) return reasoningEffort as AutoModelLevel;
+    return levelOf(this.options.autoLevels?.(), track);
+  }
+
   async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     if (provider !== DUMATE_PROVIDER) return [];
     const enabled = this.options.enabledModelIds?.();
-    return [...this.models.values()].filter((model) => enabled === undefined || enabled.includes(model.id)).map((model) => ({
+    return toDiscoveredModels([...this.models.values()], enabled).map((model) => ({
       provider,
       id: model.id,
       name: model.name,
-      inputModalities: ["text"] as const,
+      inputModalities: model.inputModalities,
     }));
+  }
+
+  /**
+   * 两个「自动」条目（dm-auto-model/text 与 /mm）各自公布该通道真实存在的推理档位：
+   * text 给 Standard/Turbo/Ultra 三档，mm 三档在云端目录里逐字段相同，只给一项「默认」。
+   * 通道本身选在模型层，不再混进推理等级行。
+   */
+  async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    const track = autoTrackOfGroupId(model);
+    // 合成条目不在真实目录里，窗口/上限取该通道折叠后的值（各档最大值）。
+    const group = track === null
+      ? null : autoGroupModels([...this.models.values()]).find((entry) => entry.id === model) ?? null;
+    const known = this.models.get(model) ?? group;
+    const context = known?.contextWindow ?? null;
+    // 只有多模态「自动」条目在宿主侧声明可收图；纯文本条目与其它模型一律按 text 声明。
+    const modalities = track === "mm" && known?.multimodalFlag === true
+      ? (["text", "image"] as const)
+      : (["text"] as const);
+    const info: LlmResolvedModelInfo = {
+      provider,
+      id: model,
+      name: known?.name ?? model,
+      inputModalities: modalities,
+      ...(context !== null ? { context: { contextWindow: context } } : {}),
+      ...(known?.maxOutputTokens != null ? { defaultMaxTokens: known.maxOutputTokens } : {}),
+    };
+    if (track === null) return info;
+    const levels = autoLevelsOf(track);
+    // 单档通道不公布 reasoning：宿主不渲染推理等级行，比渲染一个假档位更诚实。
+    if (levels.length < 2) return info;
+    const current = levelOf(this.options.autoLevels?.(), track);
+    return {
+      ...info,
+      reasoning: {
+        efforts: levels.map((level) => ({
+          id: ReasoningEffortId(level),
+          name: autoLevelName(track, level),
+        })),
+        defaultEffort: ReasoningEffortId(current),
+      },
+    };
   }
 
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const signal = options.signal;
     if (signal?.aborted) return;
-    if (this.catalogConfigured ? !this.models.has(options.model) : options.model !== CLOUD_MODEL) {
+    // 「自动」是宿主可见的合成 id，请求前解析成真实的 dm-auto-model/{track}.{level}：
+    // 通道由模型的合成 id 决定，档位取推理等级行的会话级选择，缺省回落到设置里持久化的档位。
+    const track = autoTrackOfGroupId(options.model);
+    const upstreamModel = track === null ? options.model
+      : autoModelId(track, this.levelChoiceOf(track, options.reasoningEffort as string | undefined));
+    if (this.catalogConfigured ? !this.models.has(upstreamModel) : upstreamModel !== CLOUD_MODEL) {
       yield* terminateWithFailure({ message: "DuMate 云端模式不支持此模型", code: "INVALID_MODEL" });
       return;
     }
@@ -442,8 +645,15 @@ export class DumateAdapter extends LlmAdapter {
           "X-Dumate-Account-Id": "global",
         },
         body: JSON.stringify({
-          model: options.model,
-          messages: toUpstreamMessages(options),
+          model: upstreamModel,
+          messages: await toUpstreamMessages(options, {
+            // 六档 input 都声明支持 image：用户直接贴图任何档都能收。
+            allowImages: this.models.get(upstreamModel)?.multimodalFlag === true,
+            // 工具结果里的图只有 mm 档声明了 tool_result: [text, image]。
+            allowToolImages: toolImagesOf(this.models.get(upstreamModel)),
+            attachments: this.options.attachments?.(),
+            signal,
+          }),
           ...toUpstreamTools(options.tools),
           stream: true,
           stream_options: { include_usage: true },

@@ -1,6 +1,6 @@
 {
   "name": "dsh-connect-dumate",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "displayName": "DSH Connect DuMate",
   "description": "Connect DeepSeek Harness (DSH) to DuMate (Baidu Dazi) cloud models through a managed account pool",
   "license": "MIT",

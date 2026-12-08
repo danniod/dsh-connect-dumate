@@ -6,6 +6,9 @@
  *             成功即把延迟重置为 BASE；退避节奏由单测与同场景隔离渲染验证。
  */
 import { DEFAULT_CONTEXT_BUDGET } from "./context-budget";
+import {
+  DEFAULT_AUTO_LEVELS, coerceAutoChoice, levelsOf, type AutoLevels, type AutoModelLevel, type AutoModelTrack,
+} from "./contract";
 
 export const STATUS_RETRY_BASE_MS = 3000;
 export const STATUS_RETRY_MAX_MS = 30000;
@@ -33,7 +36,14 @@ export interface CardState {
   draft: readonly string[];
   budgets: Budgets;
   savedBudgets: Budgets;
+  /** 「自动」两个通道各自的档位草稿与已保存值；缺省都是 L0。 */
+  autoLevels: AutoLevels;
+  savedAutoLevels: AutoLevels;
   dirty: boolean;
+}
+
+function sameAuto(a: AutoLevels, b: AutoLevels): boolean {
+  return a.text === b.text && a.mm === b.mm;
 }
 
 function same(a: readonly string[], b: readonly string[]): boolean {
@@ -59,14 +69,24 @@ function prune(budgets: Budgets): Budgets {
   return out;
 }
 
-function dirtyOf(draft: readonly string[], saved: readonly string[], budgets: Budgets, savedBudgets: Budgets): boolean {
-  return !same(draft, saved) || !sameBudgets(prune(budgets), prune(savedBudgets));
+function dirtyOf(state: CardState): boolean {
+  return !same(state.draft, state.saved)
+    || !sameBudgets(prune(state.budgets), prune(state.savedBudgets))
+    || !sameAuto(state.autoLevels, state.savedAutoLevels);
 }
 
-export function initialCardState(saved: readonly string[] = [], budgets: Budgets = {}): CardState {
+export function initialCardState(
+  saved: readonly string[] = [],
+  budgets: Budgets = {},
+  autoLevels: AutoLevels = DEFAULT_AUTO_LEVELS,
+): CardState {
   const ids = unique(saved);
   const clean = prune(budgets);
-  return { saved: ids, draft: ids.slice(), budgets: clean, savedBudgets: clean, dirty: false };
+  const levels = levelsOf(autoLevels);
+  return {
+    saved: ids, draft: ids.slice(), budgets: clean, savedBudgets: clean,
+    autoLevels: levels, savedAutoLevels: levels, dirty: false,
+  };
 }
 
 /** 目录刷新：以最新目录裁剪草稿；saved 与预算草稿保持不变，新出现的模型默认不勾选。 */
@@ -74,7 +94,7 @@ export function refreshCard(state: CardState, discoveredIds: readonly string[]):
   const available = new Set(discoveredIds);
   const base = state.dirty ? state.draft : state.saved;
   const draft = unique(base.filter((id) => available.has(id)));
-  return { ...state, draft, dirty: dirtyOf(draft, state.saved, state.budgets, state.savedBudgets) };
+  return { ...state, draft, dirty: dirtyOf({ ...state, draft }) };
 }
 
 /** 勾选/取消只影响草稿。 */
@@ -82,7 +102,7 @@ export function toggleCard(state: CardState, id: string): CardState {
   const draft = state.draft.includes(id)
     ? state.draft.filter((x) => x !== id)
     : unique(state.draft.concat([id]));
-  return { ...state, draft, dirty: dirtyOf(draft, state.saved, state.budgets, state.savedBudgets) };
+  return { ...state, draft, dirty: dirtyOf({ ...state, draft }) };
 }
 
 /** 设置某模型的本地预算；选回默认档即删条目。 */
@@ -90,15 +110,26 @@ export function setBudget(state: CardState, id: string, value: number): CardStat
   const budgets: Record<string, number> = { ...state.budgets };
   if (value === DEFAULT_CONTEXT_BUDGET) delete budgets[id];
   else budgets[id] = value;
-  return { ...state, budgets, dirty: dirtyOf(state.draft, state.saved, budgets, state.savedBudgets) };
+  return { ...state, budgets, dirty: dirtyOf({ ...state, budgets }) };
 }
 
-/** 显式保存：把启用清单与预算草稿一并提交为 saved。 */
+/**
+ * 设置某个通道的档位，只动这条通道：档位收敛到该通道真实存在的档位
+ * （mm 只有 L0），另一通道的值原样保留。
+ */
+export function setAutoLevel(state: CardState, track: AutoModelTrack, level: AutoModelLevel): CardState {
+  const picked = coerceAutoChoice(track, level).level;
+  const next: AutoLevels = { ...state.autoLevels, [track]: picked };
+  return { ...state, autoLevels: next, dirty: dirtyOf({ ...state, autoLevels: next }) };
+}
+
+/** 显式保存：把启用清单、预算与自动档位草稿一并提交为 saved。 */
 export function saveCard(state: CardState): CardState {
   const budget = prune(state.budgets);
   return {
     saved: state.draft.slice(), draft: state.draft.slice(),
-    budgets: budget, savedBudgets: budget, dirty: false,
+    budgets: budget, savedBudgets: budget,
+    autoLevels: state.autoLevels, savedAutoLevels: state.autoLevels, dirty: false,
   };
 }
 
@@ -107,6 +138,7 @@ export function discardCard(state: CardState): CardState {
   const saved = prune(state.savedBudgets);
   return {
     saved: state.saved.slice(), draft: state.saved.slice(),
-    budgets: saved, savedBudgets: saved, dirty: false,
+    budgets: saved, savedBudgets: saved,
+    autoLevels: state.savedAutoLevels, savedAutoLevels: state.savedAutoLevels, dirty: false,
   };
 }

@@ -67,7 +67,7 @@ import { en, zh } from "../src/locale";
 import {
   CATALOG_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, STATUS_ROUTE, POINTS_PAGE_SIZE,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
-  ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, type CardCopy,
+  ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, AUTO_MODEL_FIELD, type CardCopy,
 } from "../src/contract";
 
 const t = (key: keyof CardCopy) => zh[key] as string;
@@ -382,7 +382,8 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     H.clearStates(); H.reset();
     // 预设 catalog 与已保存状态。
     H.states[1] = {
-      draft: ["big"], saved: [], budgets: {}, savedBudgets: {}, dirty: true,
+      draft: ["big"], saved: [], budgets: {}, savedBudgets: {},
+      autoLevels: { text: "L2", mm: "L0" }, savedAutoLevels: { text: "L0", mm: "L0" }, dirty: true,
     };
     H.states[2] = {
       provider: "dumate", totalModels: 1, cliModels: 0,
@@ -395,6 +396,7 @@ describe("DumateModelCard cloud account pool tab structure", () => {
         expect(body[ENABLED_MODEL_IDS_FIELD]).toEqual(["big"]);
         expect(body[CONTEXT_BUDGETS_FIELD]).toEqual({});
         expect(body[ACCOUNT_REFRESH_FIELD]).toBe(60);
+        expect(body[AUTO_MODEL_FIELD]).toEqual({ text: "L2", mm: "L0" });
         expect(init?.headers).toMatchObject({ "x-dsh-dumate-write": "1" });
         return Response.json({ ok: true, value: body });
       }
@@ -426,5 +428,53 @@ describe("DumateModelCard cloud account pool tab structure", () => {
       await pending;
       expect(request.mock.calls.some(([url]) => url === CONNECT_ROUTE)).toBe(true);
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe("auto model panel", () => {
+  /** 两个合成条目 + 六个真实子项，模拟真实目录。 */
+  function catalogWithAuto() {
+    const children = ["text", "mm"].flatMap((track) => ["L0", "L1", "L2"].map((level) => ({
+      ...model("dm-auto-model/" + track + "." + level, "Auto " + track + level, 1000000),
+      auto: { track, level }, autoGroup: null,
+    })));
+    return {
+      provider: "dumate", totalModels: 8, cliModels: 0, discoveredAt: 0,
+      models: [
+        { ...model("dm-auto-model/text", "自动 · 文本", 1000000), auto: null, autoGroup: "text",
+          reasoningTiers: ["L0", "L1", "L2"], reasoning: true, multimodalFlag: false },
+        { ...model("dm-auto-model/mm", "自动 · 多模态", 1000000), auto: null, autoGroup: "mm",
+          reasoningTiers: ["L0"], reasoning: false, multimodalFlag: true },
+        ...children,
+      ],
+    };
+  }
+
+  it("renders one row per channel and only the tiers that channel really has", () => {
+    H.clearStates(); H.reset();
+    H.states[2] = catalogWithAuto();
+    const nodes = walk(DumateModelCard({ t }));
+    const section = nodes.find((n) => n.props?.className?.includes("dm-auto-model"))!;
+    const blocks = walk(section.props.children).filter((n) => n.props?.className === "dm-auto-track");
+    expect(blocks).toHaveLength(2);
+    const heads = blocks.map((b) => walk(b.props.children).find((n) => n.props?.className === "dm-auto-track-head")!);
+    expect(heads.map((h) => walk(h.props.children).find((n) => n.type === "code")!.props.children))
+      .toEqual(["dm-auto-model/text", "dm-auto-model/mm"]);
+    // 文本三档 + 多模态单档（不画档位按钮，只给说明）。
+    const textButtons = walk(blocks[0].props.children).filter((n) => n.props?.className?.includes("dm-auto-option"));
+    const label = (parts: unknown[]): string => parts.flat(Infinity).filter((p) => p !== "").join("");
+    expect(textButtons.map((n) => label(n.props.children))).toEqual([
+      "Standard", "Turbo · " + zh.autoVip, "Ultra · " + zh.autoVip,
+    ]);
+    const mmButtons = walk(blocks[1].props.children).filter((n) => n.props?.className?.includes("dm-auto-option"));
+    expect(mmButtons).toHaveLength(0);
+    expect(walk(blocks[1].props.children).some((n) => n.props?.children === zh.autoFixedLevel)).toBe(true);
+  });
+
+  it("does not render the panel when the catalog has no auto entry", () => {
+    H.clearStates(); H.reset();
+    H.states[2] = { provider: "dumate", totalModels: 1, cliModels: 0, models: [model("m", "M", 128000)], discoveredAt: 0 };
+    const nodes = walk(DumateModelCard({ t }));
+    expect(nodes.some((n) => n.props?.className?.includes("dm-auto-model"))).toBe(false);
   });
 });

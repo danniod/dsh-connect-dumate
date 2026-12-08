@@ -27,6 +27,101 @@ export const CLOUD_MODEL = "model-text";
 
 export const ENABLED_MODEL_IDS_FIELD = "enabledModelIds";
 export const CONTEXT_BUDGETS_FIELD = "contextBudgets";
+
+/**
+ * 自动模型：上游目录里是 dm-auto-model/{text,mm}.{L0,L1,L2} 六个真实 id。
+ * 六个真实 id 折叠成两个宿主可见条目——「自动 · 文本」和「自动 · 多模态」：
+ * 通道（能否收图）本来就是模型能力的差异，应当选在模型层；
+ * 「推理等级」行只承载该通道真实存在的推理档位，text 三档（Standard/Turbo/Ultra），
+ * mm 三档在云端目录里逐字段完全相同，因此只公布一项（无差异不给假选项）。
+ */
+export const AUTO_MODEL_ID = "dm-auto-model";
+export const AUTO_MODEL_FIELD = "autoLevels";
+/** 0.3.x 落盘/前端用过的一次性 {track, level} 字段，只读兼容。 */
+export const LEGACY_AUTO_MODEL_FIELD = "autoModel";
+export const AUTO_MODEL_TRACKS = ["text", "mm"] as const;
+export const AUTO_MODEL_LEVELS = ["L0", "L1", "L2"] as const;
+/** 会员专享档位（用户口径：L1/L2 是会员档，L0 免费）。 */
+export const AUTO_MODEL_VIP_LEVELS = ["L1", "L2"] as const;
+export type AutoModelTrack = (typeof AUTO_MODEL_TRACKS)[number];
+export type AutoModelLevel = (typeof AUTO_MODEL_LEVELS)[number];
+export interface AutoModelChoice {
+  track: AutoModelTrack;
+  level: AutoModelLevel;
+}
+/** 持久化形态：每个通道各自一个档位（两个自动模型各记各的）。 */
+export type AutoLevels = Readonly<Record<AutoModelTrack, AutoModelLevel>>;
+export const DEFAULT_AUTO_LEVELS: AutoLevels = { text: "L0", mm: "L0" };
+/** 两个合成条目 id：dm-auto-model/text 与 dm-auto-model/mm。 */
+export function autoGroupIdOf(track: AutoModelTrack): string {
+  return AUTO_MODEL_ID + "/" + track;
+}
+export const AUTO_MODEL_GROUP_IDS: readonly string[] = AUTO_MODEL_TRACKS.map(autoGroupIdOf);
+/** 通道对外展示名：text=文本 / mm=多模态（用户 m01243 措辞）。 */
+export const AUTO_MODEL_TRACK_LABELS: Readonly<Record<AutoModelTrack, string>> = {
+  text: "文本",
+  mm: "多模态",
+};
+/** 档位对外展示名：L0=Standard / L1=Turbo / L2=Ultra。 */
+export const AUTO_MODEL_LEVEL_LABELS: Readonly<Record<AutoModelLevel, string>> = {
+  L0: "Standard",
+  L1: "Turbo",
+  L2: "Ultra",
+};
+/** 合成条目的显示名；选择器只认这一个字符串。 */
+export function autoGroupName(track: AutoModelTrack): string {
+  return "自动 · " + AUTO_MODEL_TRACK_LABELS[track];
+}
+/** 合成真实 id：dm-auto-model/text.L0 之类。 */
+export function autoModelId(track: AutoModelTrack, level: AutoModelLevel): string {
+  return AUTO_MODEL_ID + "/" + track + "." + level;
+}
+/** 解析 dm-auto-model/{track}.{level}；其它 id 或非法组合返回 null。 */
+export function autoChoiceOfId(id: string): AutoModelChoice | null {
+  const prefix = AUTO_MODEL_ID + "/";
+  if (!id.startsWith(prefix)) return null;
+  const [track, level] = id.slice(prefix.length).split(".");
+  if (!(AUTO_MODEL_TRACKS as readonly string[]).includes(track ?? "")) return null;
+  if (!(AUTO_MODEL_LEVELS as readonly string[]).includes(level ?? "")) return null;
+  return { track: track as AutoModelTrack, level: level as AutoModelLevel };
+}
+/** 是否为两个合成自动条目 id 之一。 */
+export function isAutoGroupId(id: string): boolean {
+  return (AUTO_MODEL_GROUP_IDS as readonly string[]).includes(id);
+}
+/** 从合成条目 id 取通道；非合成返回 null。 */
+export function autoTrackOfGroupId(id: string): AutoModelTrack | null {
+  const track = id.slice(AUTO_MODEL_ID.length + 1);
+  return (AUTO_MODEL_TRACKS as readonly string[]).includes(track) && isAutoGroupId(id)
+    ? track as AutoModelTrack : null;
+}
+/** 某个通道真实存在的推理档位；mm 三档无差异，只公布 L0。 */
+export function autoLevelsOf(track: AutoModelTrack): readonly AutoModelLevel[] {
+  return track === "mm" ? ["L0"] : AUTO_MODEL_LEVELS;
+}
+/** 该通道的推理等级行显示名；mm 单档给中性名，不假装是档位。 */
+export function autoLevelName(track: AutoModelTrack, level: AutoModelLevel): string {
+  if (track === "mm") return "默认";
+  const vip = (AUTO_MODEL_VIP_LEVELS as readonly AutoModelLevel[]).includes(level) ? "（会员）" : "";
+  return AUTO_MODEL_LEVEL_LABELS[level] + vip;
+}
+/** 把任意档位收敛到该通道真实存在的档位。 */
+export function coerceAutoChoice(track: AutoModelTrack, level: AutoModelLevel): AutoModelChoice {
+  const levels = autoLevelsOf(track);
+  return { track, level: levels.includes(level) ? level : levels[0]! };
+}
+/** 取某通道的有效档位：收敛非法值与缺省。 */
+export function levelOf(levels: AutoLevels | undefined, track: AutoModelTrack): AutoModelLevel {
+  return coerceAutoChoice(track, levels?.[track] ?? DEFAULT_AUTO_LEVELS[track]).level;
+}
+/** 取完整有效档位表：两个通道都收敛，缺省补齐。 */
+export function levelsOf(levels: AutoLevels | undefined): AutoLevels {
+  return {
+    text: levelOf(levels, "text"),
+    mm: levelOf(levels, "mm"),
+  };
+}
+
 /** 账号池状态自动刷新间隔，单位秒；0 表示关闭。 */
 export const ACCOUNT_REFRESH_FIELD = "accountRefreshSeconds";
 export const DEFAULT_ACCOUNT_REFRESH = 60;
@@ -57,6 +152,10 @@ export interface DumateModel {
   reasoning: boolean;
   multimodalFlag: boolean | null;
   rawFieldKeys: readonly string[];
+  /** dm-auto-model/{track}.{level} 子项的档位；其它模型为 null。 */
+  auto: AutoModelChoice | null;
+  /** 合成条目的通道（dm-auto-model/text 或 /mm）；非合成为 null。 */
+  autoGroup: AutoModelTrack | null;
 }
 
 export interface DumateCatalogSnapshot {
@@ -152,6 +251,12 @@ export interface CardCopy {
   columnModel: string;
   columnMaxContext: string;
   columnContextBudget: string;
+  autoModelTitle: string;
+  autoFixedLevel: string;
+  autoTrackText: string;
+  autoTrackMm: string;
+  autoVip: string;
+  autoHint: string;
   contextUnknown: string;
   fixed: string;
   cli: string;

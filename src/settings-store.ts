@@ -11,7 +11,8 @@ import { homedir } from "node:os";
 import {
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
-  type CloudAccount, type DumateModel, type ScheduleMode,
+  AUTO_MODEL_FIELD, AUTO_MODEL_LEVELS, AUTO_MODEL_TRACKS, DEFAULT_AUTO_LEVELS, LEGACY_AUTO_MODEL_FIELD, levelsOf,
+  type AutoLevels, type AutoModelLevel, type AutoModelTrack, type CloudAccount, type DumateModel, type ScheduleMode,
 } from "./contract";
 import { normaliseContextBudgets } from "./context-budget";
 
@@ -38,6 +39,32 @@ export interface StoredSettings {
   scheduleMode?: ScheduleMode;
   /** 手动模式下的活跃账号 id。 */
   activeAccountId?: string;
+  /** 「自动」模型按通道记录的默认档位；缺省按 text.L0 / mm.L0 处理。 */
+  autoLevels?: AutoLevels;
+}
+
+/**
+ * 「自动」档位白名单：每个通道的 level 都必须合法，任何一项非法整体忽略；
+ * 合法项再收敛到该通道真实存在的档位（mm 只有 L0，旧值的 mm.L1/L2 落到 mm.L0）。
+ */
+export function normaliseAutoLevels(raw: unknown): AutoLevels | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  for (const track of AUTO_MODEL_TRACKS) {
+    if (!(AUTO_MODEL_LEVELS as readonly unknown[]).includes(rec[track])) return undefined;
+  }
+  return levelsOf(rec as AutoLevels);
+}
+
+/** 兼容 0.3.x 的 {track, level} 形态：映射成该通道记档位、另一通道用默认档。 */
+export function autoLevelsOfLegacy(raw: unknown): AutoLevels | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const track = rec.track;
+  const level = rec.level;
+  if (!(AUTO_MODEL_TRACKS as readonly unknown[]).includes(track)) return undefined;
+  if (!(AUTO_MODEL_LEVELS as readonly unknown[]).includes(level)) return undefined;
+  return levelsOf({ ...DEFAULT_AUTO_LEVELS, [track as AutoModelTrack]: level as AutoModelLevel });
 }
 
 /** 布尔开关白名单解析：只认 true/false，其余一律忽略（保持缺省关闭）。 */
@@ -152,6 +179,12 @@ export function normaliseSettings(raw: unknown): StoredSettings {
   if (schedule !== undefined) out.scheduleMode = schedule;
   const active = normaliseAccountId(record[ACTIVE_ACCOUNT_ID_FIELD]);
   if (active !== undefined) out.activeAccountId = active;
+  // 新键优先；再兼容 0.3.x 的 autoModel（{track, level}）与同名新形态。
+  const auto = normaliseAutoLevels(record[AUTO_MODEL_FIELD])
+    ?? autoLevelsOfLegacy(record[AUTO_MODEL_FIELD])
+    ?? normaliseAutoLevels(record[LEGACY_AUTO_MODEL_FIELD])
+    ?? autoLevelsOfLegacy(record[LEGACY_AUTO_MODEL_FIELD]);
+  if (auto !== undefined) out.autoLevels = auto;
   return out;
 }
 

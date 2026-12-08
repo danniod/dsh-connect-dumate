@@ -48,6 +48,12 @@ export const modelStyle = `
 .dm-model-accounts h3{flex-basis:100%}
 .dm-model-account{display:inline-flex;align-items:center;gap:8px}
 .dm-model-account.dm-active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.dm-auto-model{margin-bottom:14px}
+.dm-auto-track{display:grid;gap:7px;padding:10px 0;border-top:1px solid var(--line)}
+.dm-auto-track:first-of-type{border-top:0}
+.dm-auto-track-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 9px}
+.dm-auto-track-head code{font-size:.9em}
+.dm-auto-option.dm-active{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .dm-points{gap:12px}
 .dm-points-balance{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
 .dm-points-expiring{font-size:.85em;font-variant-numeric:tabular-nums}

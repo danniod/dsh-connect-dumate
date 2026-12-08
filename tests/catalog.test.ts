@@ -8,9 +8,10 @@ import { describe, it, expect } from "vitest";
 import {
   findModelList, parseUpstreamConfig, displayNameOf, identityKeyOf,
   toDiscoveredModels, summariseCatalog, DEFAULT_PROVIDER,
-  parseLocalProviderConfig, parseLiveProvider, LOCAL_MODEL_LIMIT,
+  parseLocalProviderConfig, parseLiveProvider, LOCAL_MODEL_LIMIT, autoGroupModels,
 } from "../src/catalog";
 import type { DumateModel } from "../src/contract";
+import { DEFAULT_CONTEXT_BUDGET } from "../src/context-budget";
 
 const payload = {
   data: {
@@ -72,6 +73,7 @@ describe("upstream catalog parsing", () => {
       id: "m", name: "m", cli: false, creditMultiplier: null,
       contextWindow: null, maxOutputTokens: null, reasoningTiers: [],
       reasoning: false, multimodalFlag: null, rawFieldKeys: [],
+      auto: null, autoGroup: null,
     };
     expect(toDiscoveredModels([model])[0]).toEqual({
       id: "m", name: "m", inputModalities: ["text"],
@@ -184,5 +186,71 @@ describe("local provider config parsing", () => {
     });
     expect(parseLiveProvider({ all: [] })).toEqual([]);
     expect(parseLiveProvider(null)).toEqual([]);
+  });
+});
+
+describe("auto model folding", () => {
+  /** 六条真实自动模型（两个通道 × 三档），限制逐档不同以便验证折叠取值。 */
+  function sixChildren() {
+    const limits: Record<string, { input: number; output: number }> = {
+      "text.L0": { input: 1000000, output: 384000 },
+      "text.L1": { input: 1048576, output: 1048576 },
+      "text.L2": { input: 983040, output: 128000 },
+      "mm.L0": { input: 1000000, output: 384000 },
+      "mm.L1": { input: 1048576, output: 1048576 },
+      "mm.L2": { input: 983040, output: 128000 },
+    };
+    return parseLocalProviderConfig({ provider: { QianfanPersonalQuota: { models: Object.fromEntries(
+      Object.entries(limits).map(([suffix, limit]) => ["key-" + suffix, {
+        id: "dm-auto-model/" + suffix,
+        limit,
+        modalities: { input: ["text", "image"], output: ["text"] },
+      }]),
+    ) } } });
+  }
+
+  it("folds the six real entries into one auto entry per channel", () => {
+    const models = sixChildren();
+    expect(models.map((m) => m.id)).toHaveLength(6);
+    const groups = autoGroupModels(models);
+    expect(groups.map((m) => [m.id, m.name])).toEqual([
+      ["dm-auto-model/text", "自动 · 文本"],
+      ["dm-auto-model/mm", "自动 · 多模态"],
+    ]);
+    // 窗口与输出上限取该通道各档最大值；档位表按通道真实档位公布。
+    expect(groups[0]).toMatchObject({
+      contextWindow: 1048576, maxOutputTokens: 1048576,
+      reasoningTiers: ["L0", "L1", "L2"], reasoning: true,
+      multimodalFlag: false, autoGroup: "text",
+    });
+    // 多模态三档无差异，只公布一档，因此不声称支持推理等级。
+    expect(groups[1]).toMatchObject({
+      reasoningTiers: ["L0"], reasoning: false, multimodalFlag: true, autoGroup: "mm",
+    });
+  });
+
+  it("lists the two auto entries first and only declares image input on the multimodal one", () => {
+    const models = sixChildren();
+    const discovered = toDiscoveredModels(models, undefined, { "dm-auto-model/text": 1048576 });
+    expect(discovered.map((m) => m.id)).toEqual(["dm-auto-model/text", "dm-auto-model/mm"]);
+    expect(discovered[0].inputModalities).toEqual(["text"]);
+    expect(discovered[1].inputModalities).toEqual(["text", "image"]);
+    // 预算挂在该条目自己的 id 上：选满该条目自己的原生窗口，未设预算的另一条仍是默认 200K 档。
+    expect(discovered[0].contextWindow).toBe(1048576);
+    expect(discovered[1].contextWindow).toBe(DEFAULT_CONTEXT_BUDGET);
+  });
+
+  it("treats the manual auto entry as enabled when any real child id is enabled", () => {
+    const models = sixChildren();
+    expect(toDiscoveredModels(models, ["dm-auto-model/text.L1"]).map((m) => m.id))
+      .toEqual(["dm-auto-model/text"]);
+    expect(toDiscoveredModels(models, ["dm-auto-model/mm"]).map((m) => m.id))
+      .toEqual(["dm-auto-model/mm"]);
+    expect(toDiscoveredModels(models, [])).toEqual([]);
+  });
+
+  it("never leaks the six real entries into the visible list", () => {
+    const visible = toDiscoveredModels(sixChildren());
+    expect(visible.some((m) => m.id.includes("."))).toBe(false);
   });
 });

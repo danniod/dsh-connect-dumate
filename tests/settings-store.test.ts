@@ -11,11 +11,11 @@ import { tmpdir } from "node:os";
 import {
   MAX_ACCOUNTS, normaliseAccountRefresh, normaliseAccountCookie,
   normaliseAccounts, normaliseScheduleMode, normaliseSettings,
-  writeStoredSettings, patchStoredSettings,
+  writeStoredSettings, patchStoredSettings, normaliseAutoLevels, readStoredSettings,
 } from "../src/settings-store";
 import {
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
-  ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, type CloudAccount,
+  ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, AUTO_MODEL_FIELD, type CloudAccount,
 } from "../src/contract";
 
 
@@ -140,5 +140,32 @@ describe("settings store", () => {
     const raw = readFileSync(path, "utf8");
     expect(raw).not.toContain("SECRET_VALUE");
     expect(JSON.parse(raw).inappKey).toBeUndefined();
+  });
+});
+
+describe("auto model settings", () => {
+  it("round-trips one tier per channel", () => {
+    const path = temporarySettings();
+    writeStoredSettings({ [AUTO_MODEL_FIELD]: { text: "L2", mm: "L0" } } as never, path);
+    expect(readStoredSettings(path).autoLevels).toEqual({ text: "L2", mm: "L0" });
+  });
+
+  it("converges the multimodal channel to its only real tier", () => {
+    expect(normaliseAutoLevels({ text: "L1", mm: "L2" })).toEqual({ text: "L1", mm: "L0" });
+  });
+
+  it("rejects the whole record when one channel is unknown", () => {
+    expect(normaliseAutoLevels({ text: "L1", mm: "L9" })).toBeUndefined();
+    expect(normaliseAutoLevels({ text: "L1" })).toBeUndefined();
+    expect(normaliseAutoLevels(null)).toBeUndefined();
+    expect(normaliseAutoLevels("L0")).toBeUndefined();
+  });
+
+  it("reads the 0.3.x {track, level} shape as the tier of that one channel", () => {
+    expect(normaliseSettings({ [AUTO_MODEL_FIELD]: { track: "mm", level: "L1" } }).autoLevels)
+      .toEqual({ text: "L0", mm: "L0" });
+    expect(normaliseSettings({ [AUTO_MODEL_FIELD]: { track: "text", level: "L2" } }).autoLevels)
+      .toEqual({ text: "L2", mm: "L0" });
+    expect(normaliseSettings({ [AUTO_MODEL_FIELD]: { track: "x", level: "L1" } }).autoLevels).toBeUndefined();
   });
 });

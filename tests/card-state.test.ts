@@ -7,7 +7,7 @@
 import { describe, it, expect } from "vitest";
 import {
   STATUS_RETRY_BASE_MS, STATUS_RETRY_MAX_MS, classifyRouteReadiness, nextRetryDelay,
-  initialCardState, refreshCard, toggleCard, setBudget, saveCard, discardCard, sameBudgets,
+  initialCardState, refreshCard, toggleCard, setBudget, setAutoLevel, saveCard, discardCard, sameBudgets,
 } from "../src/card-state";
 import { modalityOf, VERIFIED_MODALITIES } from "../src/native-modality";
 import { normaliseSettings, readStoredSettings, writeEnabledModelIds, writeStoredSettings } from "../src/settings-store";
@@ -30,7 +30,10 @@ describe("explicit-save card state machine", () => {
     const toggled = toggleCard(state, "new");
     expect(toggled.saved).toEqual(["a"]);
     expect(toggled.draft).toEqual(["a", "new"]);
-    expect(saveCard(toggled)).toEqual({ saved: ["a", "new"], draft: ["a", "new"], budgets: {}, savedBudgets: {}, dirty: false });
+    expect(saveCard(toggled)).toEqual({
+      saved: ["a", "new"], draft: ["a", "new"], budgets: {}, savedBudgets: {},
+      autoLevels: { text: "L0", mm: "L0" }, savedAutoLevels: { text: "L0", mm: "L0" }, dirty: false,
+    });
   });
 
   it("deduplicates ids deterministically", () => {
@@ -123,5 +126,32 @@ describe("per-model context budget draft", () => {
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(value);
     writeFileSync(path, JSON.stringify({ enabledModelIds: ["a"], contextBudgets: { a: 0, b: 1000000 }, token: "secret" }));
     expect(readStoredSettings(path)).toEqual({ enabledModelIds: ["a"], contextBudgets: { b: 1000000 } });
+  });
+});
+
+describe("auto levels are tracked per channel", () => {
+  it("keeps the two channels independent and marks only the edited one dirty", () => {
+    const state = initialCardState(["a"]);
+    expect(state.autoLevels).toEqual({ text: "L0", mm: "L0" });
+    const text = setAutoLevel(state, "text", "L2");
+    expect(text.autoLevels).toEqual({ text: "L2", mm: "L0" });
+    expect(text.dirty).toBe(true);
+    const both = setAutoLevel(text, "mm", "L1");
+    // mm 只有 L0，L1 被收敛掉，另一通道的值不受影响。
+    expect(both.autoLevels).toEqual({ text: "L2", mm: "L0" });
+  });
+
+  it("saves and discards both channels together", () => {
+    const state = setAutoLevel(setAutoLevel(initialCardState(), "text", "L1"), "mm", "L0");
+    const saved = saveCard(state);
+    expect(saved.savedAutoLevels).toEqual({ text: "L1", mm: "L0" });
+    expect(saved.dirty).toBe(false);
+    const edited = setAutoLevel(saved, "text", "L2");
+    expect(discardCard(edited).autoLevels).toEqual({ text: "L1", mm: "L0" });
+  });
+
+  it("coerces an out-of-channel level on construction instead of trusting the file", () => {
+    const state = initialCardState([], {}, { text: "L2", mm: "L2" });
+    expect(state.autoLevels).toEqual({ text: "L2", mm: "L0" });
   });
 });
