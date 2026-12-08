@@ -2,6 +2,17 @@
 
 本文件由 .github/workflows/release.yml 在推送 tag 时自动生成。格式遵循 Keep a Changelog，版本号遵循 Semantic Versioning。
 
+
+## [0.3.4] - 2026-12-08
+
+### Features
+
+- feat: fold dm-auto-model into two channel entries and filter non-chat ids
+
+### Docs
+
+- docs: record trusted publisher validation and pinned test timezone
+
 ## [0.3.3] - 2026-12-08
 
 ### Features
