@@ -1,7 +1,8 @@
 name: Release
 
 # 推送 v<version> tag 时触发：校验 tag 与 package.json 版本一致 → 构建/测试 → 发布 npm → 更新 CHANGELOG 并推回 main。
-# 前置条件：仓库 Settings → Secrets and variables → Actions 中设置 NPM_TOKEN（npm Automation Token，可绕过 2FA）。
+# 发布用 npm Trusted Publishing（OIDC），无需 NPM_TOKEN secret：npm 侧需登记本文件名 release.yml，
+# 且该 trusted publisher 的 Allowed actions 必须勾选 npm publish（否则只允许 npm stage publish）。
 on:
   push:
     tags:
@@ -9,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write  # OIDC：Trusted Publishing 与 provenance 都需要
 
 jobs:
   release:
@@ -30,8 +32,9 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 22
-          cache: pnpm
+          # Trusted Publishing 要求 npm CLI >= 11.5.1（Node >= 22.14）；Node 24 自带 npm 11。
+          # 发布构建不启用依赖缓存（npm 官方建议），避免缓存污染进入发布物。
+          node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
       - name: Verify tag matches package.json version
@@ -63,10 +66,10 @@ jobs:
           '
           rm pack.json
 
+      # 不传 token：npm CLI 检测到 OIDC 环境（ACTIONS_ID_TOKEN_REQUEST_URL）后自动换取短时发布令牌，
+      # 并自动附带 provenance，无需 --provenance。
       - name: Publish to npm
         run: npm publish --registry=https://registry.npmjs.org --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       # 先切到 origin/main 再生成：tag commit 可能不含 CHANGELOG.md（旧 tag 重推时），
       # 在 tag 上生成会和 origin/main 的已有文件在 checkout 时冲突。
