@@ -3,6 +3,17 @@
 本文件由 .github/workflows/release.yml 在推送 tag 时自动生成。格式遵循 Keep a Changelog，版本号遵循 Semantic Versioning。
 
 
+
+## [0.3.5] - 2026-12-09
+
+### Features
+
+- feat: decouple check-in and draw, add independent daily auto-draw
+
+### Docs
+
+- docs: update CHANGELOG for v0.3.4
+
 ## [0.3.4] - 2026-12-08
 
 ### Features
