@@ -1,9 +1,9 @@
 /**
  * 参考了谁：无第三方参考实现
  * 参考了什么：无（原子写与 mode 0600 沿用本项目 src/settings-store.ts 口径）
- * 改动了什么：按 sha256(account.id) 分目录保存逐账号签到标记与抽奖结果，wx 占位防并发重复签到、原子抽奖占位防重复抽奖；
- *             同一天多次触发、重启或 auto/manual 交叉均只写一次签到，已签到只补抽奖；过期记录清理；
- *             30 分钟 tick 的每日自动签到仅宿主运行时逐账号 opt-in、北京时间每天一次；statusUnavailable 不当天判定完成，留待下次重试
+ * 改动了什么：签到与抽奖彻底拆分——createCheckInFlow 只管签到（wx 占位防并发、北京时间每天一次）；
+ *             createDrawFlow 独立管抽奖（原子占位防重复、最近结果落盘、过期清理），两条流程互不调用、互不依赖；
+ *             startDailyCheckIn 只做自动签到，startDailyDraw 独立做自动抽奖，两条调度互不调用；30 分钟 tick 逐账号 opt-in。
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, renameSync, writeFileSync } from "node:fs";
@@ -44,31 +44,28 @@ function readCheckInEntry(path: string): CheckInEntry | undefined {
   return { day: entry.day, state: entry.state, at: entry.at };
 }
 
+/**
+ * 只负责签到：wx 占位防并发签到、北京时间每天一次、失败留待重试。
+ * 不读取、不调用任何抽奖逻辑，返回的 void 表示签到完成与否。
+ */
 export function createCheckInFlow(
   directory: string,
   checkIn: (account: CloudAccount) => Promise<void>,
-  drawAfterCheckIn: (account: CloudAccount, beforePost?: () => void) => Promise<DrawResult>,
 ) {
-  const pending = new Map<string, Promise<DrawResult>>();
+  const pending = new Map<string, Promise<void>>();
   const folderFor = (id: string) => join(directory, createHash("sha256").update(id).digest("hex"));
-  const transient = new Map<string, Entry>();
   const save = (path: string, entry: unknown) => {
     writeFileSync(path + ".tmp", JSON.stringify(entry), { mode: 0o600 });
     renameSync(path + ".tmp", path);
   };
-  const run = (account: CloudAccount): Promise<DrawResult> => {
+  const run = (account: CloudAccount): Promise<void> => {
     const id = account.id;
     const existing = pending.get(id);
     if (existing) return existing;
-    const task = (async (): Promise<DrawResult> => {
+    const task = (async (): Promise<void> => {
       const day = dayInChina.format(Date.now());
       const folder = folderFor(id);
       const checkInPath = join(folder, "check-in.json");
-      const drawPath = join(folder, day + ".json");
-      const remember = (draw: DrawResult) => {
-        transient.set(id, { day, draw });
-        return draw;
-      };
       let alreadyDone = false;
       let reservedNow = false;
       try {
@@ -84,11 +81,12 @@ export function createCheckInFlow(
               if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
               const held = readCheckInEntry(checkInPath);
               if (held?.day === day && held.state === "done") { alreadyDone = true; break; }
-              if (held?.day === day && held.state === "pending" && Date.now() - held.at < checkInLockMs) return remember({ kind: "unconfirmed" });
+              // 另一实例正在签到：本次不重复 POST，正常结束视为已完成。
+              if (held?.day === day && held.state === "pending" && Date.now() - held.at < checkInLockMs) return;
               try { unlinkSync(checkInPath); } catch (unlinkErr) { if ((unlinkErr as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkErr; }
             }
           }
-          if (!alreadyDone && !reservedNow) return remember({ kind: "unconfirmed" });
+          if (!alreadyDone && !reservedNow) return;
         }
         if (reservedNow) {
           await checkIn(account);
@@ -103,26 +101,59 @@ export function createCheckInFlow(
         }
         throw new Error("签到未完成，请重试");
       }
+    })().finally(() => pending.delete(id));
+    pending.set(id, task);
+    return task;
+  };
+  return { run };
+}
+
+/**
+ * 只负责抽奖：与签到无任何依赖。原子占位防同日重复 POST、最近结果落盘、过期记录清理。
+ * beforePost 由 draw API 在确认有剩余次数后调用，用于占位；占位失败时抽奖调用方抛错，不重复 POST。
+ */
+export function createDrawFlow(
+  directory: string,
+  draw: (account: CloudAccount, beforePost?: () => void) => Promise<DrawResult>,
+) {
+  const pending = new Map<string, Promise<DrawResult>>();
+  const folderFor = (id: string) => join(directory, createHash("sha256").update(id).digest("hex"));
+  const transient = new Map<string, Entry>();
+  const save = (path: string, entry: unknown) => {
+    writeFileSync(path + ".tmp", JSON.stringify(entry), { mode: 0o600 });
+    renameSync(path + ".tmp", path);
+  };
+  const run = (account: CloudAccount): Promise<DrawResult> => {
+    const id = account.id;
+    const existing = pending.get(id);
+    if (existing) return existing;
+    const task = (async (): Promise<DrawResult> => {
+      const day = dayInChina.format(Date.now());
+      const folder = folderFor(id);
+      const drawPath = join(folder, day + ".json");
+      const remember = (result: DrawResult) => {
+        transient.set(id, { day, draw: result });
+        return result;
+      };
       if (account.consoleCookieVerified !== true) return remember({ kind: "loginRequired" });
-      transient.delete(id);
-      let reserved = false;
       try {
         const existing = readEntry(drawPath);
         if (existing) return existing.draw;
-        const draw = await drawAfterCheckIn(account, () => {
+        let reserved = false;
+        const result = await draw(account, () => {
           mkdirSync(folder, { recursive: true, mode: 0o700 });
-          // Only the owner of this placeholder may POST and replace it with the result.
+          // 只有占位成功者可以 POST，并用结果替换占位记录。
           writeFileSync(drawPath, JSON.stringify({ day, draw: { kind: "unconfirmed" } }), { flag: "wx", mode: 0o600 });
           reserved = true;
         });
-        if (!reserved) return readEntry(drawPath)?.draw ?? remember(draw);
-        save(drawPath, { day, draw });
+        if (!reserved) return readEntry(drawPath)?.draw ?? remember(result);
+        save(drawPath, { day, draw: result });
         for (const old of readdirSync(folder)) {
           if (old.endsWith(".json") && old !== "check-in.json" && old < day) unlinkSync(join(folder, old));
         }
-        return draw;
+        return result;
       } catch {
-        try { return readEntry(drawPath)?.draw ?? remember({ kind: reserved ? "unconfirmed" : "statusUnavailable" }); }
+        try { return readEntry(drawPath)?.draw ?? remember({ kind: "unconfirmed" }); }
         catch { return { kind: "unconfirmed" }; }
       }
     })().finally(() => pending.delete(id));
@@ -146,7 +177,7 @@ export function createCheckInFlow(
 
 export function startDailyCheckIn(
   accounts: () => readonly CloudAccount[],
-  checkIn: (account: CloudAccount) => Promise<DrawResult | void>,
+  checkIn: (account: CloudAccount) => Promise<void>,
 ): () => void {
   const done = new Map<string, string>();
   const pending = new Set<string>();
@@ -155,15 +186,54 @@ export function startDailyCheckIn(
     const current = accounts();
     for (const id of done.keys()) if (!current.some(a => a.id === id)) done.delete(id);
     for (const account of current) {
-      const key = account.consoleCookieVerified ? today + ":verified" : today;
+      const key = today;
       if (!account.enabled || account.autoCheckIn !== true || done.get(account.id) === key || pending.has(account.id)) continue;
       pending.add(account.id);
       void (async () => {
         try {
-          const draw = await checkIn(account);
-          if (draw?.kind !== "statusUnavailable") done.set(account.id, key);
+          await checkIn(account);
+          done.set(account.id, key);
         } catch {
           // 下次轮询重新查官方状态，不假定本次签到成功。
+        } finally {
+          pending.delete(account.id);
+        }
+      })();
+    }
+  };
+  tick();
+  const timer = setInterval(tick, 30 * 60_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+/**
+ * 独立的每日自动抽奖调度：与签到调度完全分离，只读账号的 autoDraw opt-in，
+ * 调用传入的抽奖流程（通常是 createDrawFlow().run，其自身已按日防重复）。
+ * 仅对可重试结果（statusUnavailable / loginRequired）在下次 tick 再试；
+ * 其余结果（points / prize / skipped / unconfirmed）当天标记完成，不再重复。
+ */
+export function startDailyDraw(
+  accounts: () => readonly CloudAccount[],
+  draw: (account: CloudAccount) => Promise<DrawResult>,
+): () => void {
+  const done = new Map<string, string>();
+  const pending = new Set<string>();
+  const retryable = (kind: DrawResult["kind"]) => kind === "statusUnavailable" || kind === "loginRequired";
+  const tick = () => {
+    const today = dayInChina.format(Date.now());
+    const current = accounts();
+    for (const id of done.keys()) if (!current.some(a => a.id === id)) done.delete(id);
+    for (const account of current) {
+      const key = today;
+      if (!account.enabled || account.autoDraw !== true || done.get(account.id) === key || pending.has(account.id)) continue;
+      pending.add(account.id);
+      void (async () => {
+        try {
+          const result = await draw(account);
+          if (!retryable(result.kind)) done.set(account.id, key);
+        } catch {
+          // 下次轮询重试，不假定本次抽奖成功。
         } finally {
           pending.delete(account.id);
         }

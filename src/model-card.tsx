@@ -8,7 +8,7 @@
  */
 import React from "react";
 import {
-  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, POINTS_ROUTE, LOGIN_ROUTE, DUMATE_PROVIDER, POINTS_PAGE_SIZE,
+  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, DRAW_ROUTE, POINTS_ROUTE, LOGIN_ROUTE, DUMATE_PROVIDER, POINTS_PAGE_SIZE,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
   SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
@@ -197,6 +197,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const [queryPage, setQueryPage] = React.useState(1);
   const pointsRequest = React.useRef(0);
   const [checkIns, setCheckIns] = React.useState<Record<string, "checkingIn" | "checkedIn" | "checkInFailed">>({});
+  const [draws, setDraws] = React.useState<Record<string, "drawing" | "drawFailed">>({});
   const [autoSaving, setAutoSaving] = React.useState<string | null>(null);
   const [autoError, setAutoError] = React.useState<string | null>(null);
   const autoRevision = React.useRef(0);
@@ -492,6 +493,25 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     }
   }
 
+  async function saveAutoDraw(id: string, enabled: boolean) {
+    setAutoSaving(id);
+    setAutoError(null);
+    try {
+      const response = await fetch(CONNECT_ROUTE, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ setAutoDraw: true, id, enabled }),
+      });
+      if (!response.ok || (await response.json()).ok !== true) throw new Error("setAutoDraw rejected");
+      autoRevision.current++;
+      setAccounts(previous => previous.map(account => account.id === id ? { ...account, autoDraw: enabled } : account));
+    } catch {
+      setAutoError(id);
+    } finally {
+      setAutoSaving(null);
+    }
+  }
+
   async function checkInNow(id: string) {
     setCheckIns(prev => ({ ...prev, [id]: "checkingIn" }));
     try {
@@ -501,12 +521,30 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
       });
       const result = await response.json();
       if (!response.ok || result.ok !== true) throw new Error("check-in failed");
-      autoRevision.current++;
-      setAccounts(previous => previous.map(account => account.id === id
-        ? { ...account, lastDraw: result.draw ?? { kind: "unconfirmed" } } : account));
       setCheckIns(prev => ({ ...prev, [id]: "checkedIn" }));
     } catch {
       setCheckIns(prev => ({ ...prev, [id]: "checkInFailed" }));
+    }
+  }
+
+  async function drawNow(id: string) {
+    setDraws(prev => ({ ...prev, [id]: "drawing" }));
+    try {
+      const response = await fetch(DRAW_ROUTE, {
+        method: "POST", headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ id }),
+      });
+      const result = await response.json();
+      if (!response.ok || result.ok !== true) throw new Error("draw failed");
+      setAccounts(previous => previous.map(account => account.id === id
+        ? { ...account, lastDraw: result.draw ?? { kind: "unconfirmed" } } : account));
+      setDraws(prev => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    } catch {
+      setDraws(prev => ({ ...prev, [id]: "drawFailed" }));
     }
   }
 
@@ -580,12 +618,18 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
               <label><input type="checkbox" checked={account.enabled} onChange={e => void toggleEnabled(account.id, e.target.checked)} />{t("columnEnable")}</label>
               <label><input type="checkbox" checked={account.autoCheckIn === true} disabled={autoSaving !== null}
                 aria-label={t("autoCheckIn") + ": " + account.nickname} onChange={e => saveAutoCheckIn(account.id, e.target.checked)} />{t("autoCheckIn")}</label>
+              <label><input type="checkbox" checked={account.autoDraw === true} disabled={autoSaving !== null}
+                aria-label={t("autoDraw") + ": " + account.nickname} onChange={e => saveAutoDraw(account.id, e.target.checked)} />{t("autoDraw")}</label>
               {autoError === account.id && <span role="alert">{t("autoSaveFailed")}</span>}
               <label><input type="radio" name="dumate-active-account" checked={account.active} disabled={!account.enabled}
                 onChange={() => void setActive(account.id)} />{t("activeAccountLabel")}</label>
             </div>
             <div className="dm-row"><button className="dm-action" type="button" disabled={checkIns[account.id] === "checkingIn"} onClick={() => checkInNow(account.id)}>{t(checkIns[account.id] === "checkingIn" ? "checkingIn" : "checkInNow")}</button>
-              {checkIns[account.id] && checkIns[account.id] !== "checkingIn" && <span role="status">{t(checkIns[account.id])}</span>}
+              {checkIns[account.id] === "checkingIn" && <span role="status">{t("checkingIn")}</span>}
+              {checkIns[account.id] === "checkedIn" && <span role="status">{t("checkInDone")}</span>}
+              {checkIns[account.id] === "checkInFailed" && <span role="alert">{t("checkInFailed")}</span>}
+              <button className="dm-action" type="button" disabled={draws[account.id] === "drawing"} onClick={() => drawNow(account.id)}>{t(draws[account.id] === "drawing" ? "drawing" : "drawNow")}</button>
+              {draws[account.id] === "drawFailed" && <span role="alert">{t("drawFailed")}</span>}
               {account.lastDraw && <span role="status">{drawLabel(account.lastDraw, t)}</span>}
               <button className="dm-action" type="button" onClick={() => readPoints(account.id)}>{points?.id === account.id ? t("refreshPoints") : t("viewPoints")}</button>
               <button className="dm-action" type="button" onClick={() => void removeAccount(account.id)}>{t("removeAccount")}</button></div>

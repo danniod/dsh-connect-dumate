@@ -117,6 +117,7 @@ export function normaliseAccounts(raw: unknown): readonly CloudAccount[] | undef
       id, cookie, enabled, createdAt,
       ...(rec.consoleCookieVerified === true ? { consoleCookieVerified: true as const } : {}),
       ...(rec.autoCheckIn === true ? { autoCheckIn: true } : {}),
+      ...(rec.autoDraw === true ? { autoDraw: true } : {}),
       ...(uid !== undefined ? { uid } : {}),
       ...(nickname !== undefined ? { nickname } : {}),
       lastUsedAt: lastUsedAt ?? null,

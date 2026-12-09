@@ -162,6 +162,7 @@ export function createCloudTokenPool(fetchImpl: typeof fetch = fetch): CloudToke
         id: account.id,
         enabled: account.enabled,
         ...(account.autoCheckIn === true ? { autoCheckIn: true } : {}),
+        ...(account.autoDraw === true ? { autoDraw: true } : {}),
         uid: account.uid ?? "<uid>",
         nickname: account.nickname ?? "<nickname>",
         lastUsedAt: account.lastUsedAt ?? null,

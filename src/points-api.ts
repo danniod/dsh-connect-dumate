@@ -230,7 +230,8 @@ async function drawRequest(account: CloudAccount, body?: string) {
   if ((inner.code === undefined || inner.code === 0) && inner.success !== false) return object(inner.result);
 }
 
-export async function drawAfterCheckIn(account: CloudAccount, beforePost?: () => void): Promise<DrawResult> {
+/** 独立抽奖：只调用官方抽奖接口，不读、不写签到状态。 */
+export async function draw(account: CloudAccount, beforePost?: () => void): Promise<DrawResult> {
   if (account.consoleCookieVerified !== true) return { kind: "loginRequired" };
   let body: string;
   try {

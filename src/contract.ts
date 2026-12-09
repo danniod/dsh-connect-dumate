@@ -19,6 +19,8 @@ export const CATALOG_ROUTE = "/api/dsh-connect-dumate/catalog";
 export const STATUS_ROUTE = "/api/dsh-connect-dumate/status";
 export const SAVE_ROUTE = "/api/dsh-connect-dumate/save";
 export const CONNECT_ROUTE = "/api/dsh-connect-dumate/connect";
+/** 独立抽奖：POST 触发，与签到路由完全分离。 */
+export const DRAW_ROUTE = "/api/dsh-connect-dumate/draw";
 /** 内置浏览器登录：POST 启动、GET 轮询进度，登录完成把 Cookie 写入账号池。 */
 export const LOGIN_ROUTE = "/api/dsh-connect-dumate/login";
 /** 云端模型网关（借鉴 dumate2api 的 Web 传输口径）。 */
@@ -170,6 +172,7 @@ export interface DumateCatalogSnapshot {
 export interface CloudAccount {
   consoleCookieVerified?: true;
   autoCheckIn?: boolean;
+  autoDraw?: boolean;
   id: string;
   cookie: string;
   enabled: boolean;
@@ -201,6 +204,7 @@ export interface CloudAccountPublic {
   /** 落盘的积分快照；账号列表优先展示它，实时查询成功后覆盖。 */
   points?: PointsSnapshot | null;
   autoCheckIn?: boolean;
+  autoDraw?: boolean;
   id: string;
   enabled: boolean;
   uid: string;
@@ -309,6 +313,10 @@ export interface CardCopy {
   checkInNow: string;
   checkingIn: string;
   checkedIn: string;
+  checkInDone: string;
+  drawNow: string;
+  drawing: string;
+  drawFailed: string;
   drawPoints: string;
   drawPrize: string;
   drawSkipped: string;
@@ -317,6 +325,7 @@ export interface CardCopy {
   drawUnconfirmed: string;
   checkInFailed: string;
   autoCheckIn: string;
+  autoDraw: string;
   autoSaveFailed: string;
   viewPoints: string;
   refreshPoints: string;

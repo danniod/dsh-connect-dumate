@@ -12,7 +12,7 @@ import z from "@deepseek-ai/schemastery";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   PLUGIN_ID, PLUGIN_NAME, CORDIS_ROW_ID, DUMATE_PROVIDER,
-  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, POINTS_ROUTE,
+  CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, DRAW_ROUTE, LOGIN_ROUTE, POINTS_ROUTE,
   CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
@@ -32,9 +32,9 @@ import {
   normaliseAccountCookie, normaliseScheduleMode, normaliseAutoLevels, bdussTail, MAX_ACCOUNTS,
 } from "./settings-store";
 import { createCloudTokenPool, type WebUserInfo } from "./web-session";
-import { readPoints, readPointsSummary, checkIn, drawAfterCheckIn, type PointsSummary } from "./points-api";
+import { readPoints, readPointsSummary, checkIn, draw, type PointsSummary } from "./points-api";
 import { readPointsCache, writePointsCache } from "./points-cache";
-import { createCheckInFlow, startDailyCheckIn } from "./points-service";
+import { createCheckInFlow, createDrawFlow, startDailyCheckIn, startDailyDraw } from "./points-service";
 import { createLoginManager, idleLoginState, hasDisplay } from "./login-service";
 
 /** 宿主面按本机已安装 SDK 声明建模；registerAdapter 返回的句柄可 replace 以发布 adapters-updated。 */
@@ -188,7 +188,9 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
   }
 
   const pool = createCloudTokenPool();
-  const checkInFlow = createCheckInFlow(storePath + ".draws", checkIn, drawAfterCheckIn);
+  // 签到与抽奖各自独立的持久化目录与流程，互不读写对方状态。
+  const checkInFlow = createCheckInFlow(storePath + ".checkins", checkIn);
+  const drawFlow = createDrawFlow(storePath + ".draws", draw);
   // 积分是派生缓存：单独落盘，避免刷新频率改动时重写含 Cookie 的设置文件。
   const pointsCacheFile = storePath + ".points.json";
   let pointsCache: Record<string, PointsSnapshot> = readPointsCache(pointsCacheFile);
@@ -347,7 +349,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     connection: connectionState(),
     accounts: accounts.map((account) => ({
       ...pool.toPublic(account, activeAccountId),
-      lastDraw: checkInFlow.lastDraw(account.id),
+      lastDraw: drawFlow.lastDraw(account.id),
       points: pointsCache[account.id] ?? null,
     })),
     source: catalogSource,
@@ -688,6 +690,24 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       return;
     }
 
+    if (fields["setAutoDraw"] === true) {
+      const { id, enabled } = fields;
+      if (typeof id !== "string" || !accounts.some(account => account.id === id)) {
+        json(res, 400, { ok: false, error: "unknown account" }); return;
+      }
+      if (typeof enabled !== "boolean") {
+        json(res, 400, { ok: false, error: "invalid enabled" }); return;
+      }
+      const next = accounts.map(account => account.id === id ? { ...account, autoDraw: enabled } : account);
+      const saved = patchStoredSettings({ accounts: next }, storePath);
+      if (!saved.accounts?.some(account => account.id === id && (account.autoDraw === true) === enabled)) {
+        throw new Error("draw preference not saved");
+      }
+      accounts = [...saved.accounts];
+      json(res, 200, { ok: true, ...statusExtras() });
+      return;
+    }
+
     if (fields["enableAccount"] === true) {
       const id = fields["id"];
       const enabled = fields["enabled"] === true;
@@ -727,8 +747,8 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       const account = accounts.find(entry => entry.id === fields["id"]);
       if (!account) { json(res, 400, { ok: false, error: "unknown account" }); return; }
       try {
-        const draw = await checkInFlow.run(account);
-        json(res, 200, { ok: true, draw });
+        await checkInFlow.run(account);
+        json(res, 200, { ok: true });
       } catch {
         json(res, 502, { ok: false, error: "check-in unavailable" });
       }
@@ -743,6 +763,31 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     try { await handleConnect(fields, res); }
     catch { json(res, 500, { ok: false, error: "connection update failed" }); }
     finally { connectInFlight = false; }
+  };
+
+  /** 独立抽奖路由：只操作抽奖流程，与签到路由彻底分离。 */
+  const drawHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (req.method !== "POST") {
+      json(res, 405, { error: "method not allowed" });
+      return;
+    }
+    if (!guard(req, res, true)) return;
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      json(res, 400, { ok: false, error: "invalid body" });
+      return;
+    }
+    const fields = (body as Record<string, unknown> | null) ?? {};
+    const account = accounts.find(entry => entry.id === fields["id"]);
+    if (!account) { json(res, 400, { ok: false, error: "unknown account" }); return; }
+    try {
+      const result = await drawFlow.run(account);
+      json(res, 200, { ok: true, draw: result });
+    } catch {
+      json(res, 502, { ok: false, error: "draw unavailable" });
+    }
   };
 
   const saveHandler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -822,6 +867,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       releases.push(server.register({ kind: "exact", path: STATUS_ROUTE, handler: statusHandler }));
       releases.push(server.register({ kind: "exact", path: SAVE_ROUTE, handler: saveHandler }));
       releases.push(server.register({ kind: "exact", path: CONNECT_ROUTE, handler: connectHandler }));
+      releases.push(server.register({ kind: "exact", path: DRAW_ROUTE, handler: drawHandler }));
       releases.push(server.register({ kind: "exact", path: LOGIN_ROUTE, handler: loginHandler }));
       webCtx.effect(() => () => {
         for (const release of releases) {
@@ -845,7 +891,9 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     };
   }, "dsh-connect-dumate: points refresh");
 
+  // 自动签到与自动抽奖各自独立调度，互不调用、互不依赖。
   ctx.effect(() => startDailyCheckIn(() => accounts, checkInFlow.run), "dsh-connect-dumate: daily check-in");
+  ctx.effect(() => startDailyDraw(() => accounts, drawFlow.run), "dsh-connect-dumate: daily draw");
 
   // 启动即预读已启用账号的公开昵称；失败保持占位，不阻塞启动。
   if (accounts.some((account) => account.enabled)) void refreshAccountInfo();

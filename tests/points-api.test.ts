@@ -4,7 +4,7 @@
  * 改动了什么：以离线 mock fetch 覆盖 src/points-api.ts 的余额/流水/签到/抽奖各分支与错误折叠，不访问真实账号、不写盘
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkIn, drawAfterCheckIn, expiringFromQuota, readPoints } from "../src/points-api";
+import { checkIn, draw, expiringFromQuota, readPoints } from "../src/points-api";
 
 const account = { id: "test", cookie: 'BDUSS=private; bce-user-info="token;value"', createdAt: 0, enabled: true };
 const ok = (result: unknown) => ({ code: 0, result });
@@ -105,12 +105,12 @@ describe("checkIn", () => {
   });
 });
 
-describe("drawAfterCheckIn", () => {
+describe("draw", () => {
   const verified = { ...account, consoleCookieVerified: true as const };
   it("does not send unscoped cookies to any draw endpoint", async () => {
     const fetcher = mock();
     const reserve = vi.fn();
-    expect(await drawAfterCheckIn(account, reserve)).toEqual({ kind: "loginRequired" });
+    expect(await draw(account, reserve)).toEqual({ kind: "loginRequired" });
     expect(fetcher).not.toHaveBeenCalled();
     expect(reserve).not.toHaveBeenCalled();
   });
@@ -125,7 +125,7 @@ describe("drawAfterCheckIn", () => {
     [ok({ code: 1, result: { remaining_draws: 1 } }), "statusUnavailable"],
   ])("classifies failed status queries without reserving or writing", async (reply, kind) => {
     const fetcher = mock(reply), reserve = vi.fn();
-    expect(await drawAfterCheckIn(verified, reserve)).toEqual({ kind });
+    expect(await draw(verified, reserve)).toEqual({ kind });
     expect(reserve).not.toHaveBeenCalled();
     expect(fetcher).toHaveBeenCalledExactlyOnceWith("https://console.bce.baidu.com/api/dumate/activity/growth-plan/draw/status?source=pc", expect.objectContaining({ method: "GET", redirect: "manual" }));
   });
@@ -133,7 +133,7 @@ describe("drawAfterCheckIn", () => {
     const fetcher = mock(ok({ remaining_draws: 1 })), conflict = new Error("conflict");
     const randomUUID = vi.fn(() => "fixture-id");
     vi.stubGlobal("crypto", { randomUUID });
-    await expect(drawAfterCheckIn(verified, () => {
+    await expect(draw(verified, () => {
       expect(randomUUID).toHaveBeenCalledTimes(1);
       throw conflict;
     })).rejects.toBe(conflict);
@@ -141,7 +141,7 @@ describe("drawAfterCheckIn", () => {
   });
   it.each([0, "0", undefined, null, false, -1, 0.5, "1e3", "bad"])("does not draw with count %s", async count => {
     const fetcher = mock(ok({ remaining_draws: count })), reserve = vi.fn();
-    expect(await drawAfterCheckIn(verified, reserve)).toEqual({ kind: count === 0 || count === "0" ? "skipped" : "statusUnavailable" });
+    expect(await draw(verified, reserve)).toEqual({ kind: count === 0 || count === "0" ? "skipped" : "statusUnavailable" });
     expect(reserve).not.toHaveBeenCalled();
     expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(["GET"]);
   });
@@ -149,7 +149,7 @@ describe("drawAfterCheckIn", () => {
     const fetcher = mock(ok(ok({ remaining_draws: 3 })), ok(ok({ prize_type: "POINTS", prize_value: "53", prize_name: "1000 积分" })));
     const second = { ...verified, id: "other", cookie: 'BDUSS=other-test; bce-user-info="test:csrf"' };
     const reserve = vi.fn(() => expect(fetcher).toHaveBeenCalledTimes(1));
-    expect(await drawAfterCheckIn(second, reserve)).toEqual({ kind: "points", points: 53 });
+    expect(await draw(second, reserve)).toEqual({ kind: "points", points: 53 });
     expect(reserve).toHaveBeenCalledTimes(1);
     const path = "https://console.bce.baidu.com/api/dumate/activity/growth-plan/draw";
     expect(fetcher.mock.calls.map(([url, init]) => [url, init.method, init.redirect, new Headers(init.headers).get("cookie")])).toEqual([
@@ -160,13 +160,13 @@ describe("drawAfterCheckIn", () => {
   });
   it.each(["PHYSICAL", "VIRTUAL_CARD"])("reports %s without a claim", async prize_type => {
     const fetcher = mock(ok({ remaining_draws: 1 }), ok({ prize_type, prize_name: "纪念卡", prize_value: "1" }));
-    expect(await drawAfterCheckIn(verified)).toEqual({ kind: "prize", name: "纪念卡" });
+    expect(await draw(verified)).toEqual({ kind: "prize", name: "纪念卡" });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
   it.each([ok({ prize_type: "POINTS", prize_name: "1000 积分" }), ok({ prize_type: "POINTS", prize_value: "unknown" }),
     ok({ prize_name: "1000 积分" }), ok({ prize_type: "PHYSICAL" }), { code: 500 }, new Response(null, { status: 401 }), new Error(account.cookie)])("does not infer rewards or retry ambiguous writes", async reply => {
     const fetcher = mock(ok({ remaining_draws: 1 }), reply);
-    expect(await drawAfterCheckIn(verified)).toEqual({ kind: "unconfirmed" });
+    expect(await draw(verified)).toEqual({ kind: "unconfirmed" });
     expect(fetcher.mock.calls.map(([, init]) => init.method)).toEqual(["GET", "POST"]);
   });
 });

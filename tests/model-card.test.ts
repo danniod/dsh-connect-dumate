@@ -65,7 +65,7 @@ vi.mock("react/jsx-runtime", () => ({
 import { DumateModelCard } from "../src/model-card";
 import { en, zh } from "../src/locale";
 import {
-  CATALOG_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, STATUS_ROUTE, POINTS_PAGE_SIZE,
+  CATALOG_ROUTE, CONNECT_ROUTE, DRAW_ROUTE, LOGIN_ROUTE, STATUS_ROUTE, POINTS_PAGE_SIZE,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, AUTO_MODEL_FIELD, type CardCopy,
 } from "../src/contract";
@@ -150,7 +150,7 @@ describe("DumateModelCard cloud account pool tab structure", () => {
 
   const accountsFixture = [
     { id: "a/b?", nickname: "Alpha", enabled: true },
-    { id: "b", nickname: "Beta", enabled: true, autoCheckIn: true },
+    { id: "b", nickname: "Beta", enabled: true, autoCheckIn: true, autoDraw: true },
   ];
   function renderAccounts() {
     H.reset();
@@ -174,7 +174,7 @@ describe("DumateModelCard cloud account pool tab structure", () => {
       records ? walk(records).flatMap(n => [n.props.children].flat().filter(c => typeof c === "string" || typeof c === "number")) : []);
   }
 
-  it("shows manual results only on the requested account and yields to refreshed draw history", async () => {
+  it("shows manual draw results only on the requested account and yields to refreshed draw history", async () => {
     const nodes = setupAccounts();
     const request = vi.fn().mockResolvedValueOnce(Response.json({ ok: true, draw: { kind: "points", points: 0 } }))
       .mockResolvedValueOnce(Response.json({ models: [] }))
@@ -187,9 +187,9 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     };
     vi.stubGlobal("fetch", request);
     try {
-      await byType(nodes, "button").filter(n => n.props.children === zh.checkInNow)[0].props.onClick();
-      expect(request).toHaveBeenCalledWith(CONNECT_ROUTE, expect.objectContaining({ method: "POST",
-        body: JSON.stringify({ checkInNow: true, id: "a/b?" }) }));
+      await byType(nodes, "button").filter(n => n.props.children === zh.drawNow)[0].props.onClick();
+      expect(request).toHaveBeenCalledWith(DRAW_ROUTE, expect.objectContaining({ method: "POST",
+        body: JSON.stringify({ id: "a/b?" }) }));
       expect(statuses("Alpha")).toContain("最近抽奖：抽到 0 积分");
       expect(statuses("Beta")).toEqual([]);
       byType(nodes, "button").find(n => n.props.children === zh.refresh)!.props.onClick();
@@ -199,9 +199,21 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("keeps the check-in button independent from the draw button", async () => {
+    const nodes = setupAccounts();
+    const request = vi.fn().mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", request);
+    try {
+      await byType(nodes, "button").filter(n => n.props.children === zh.checkInNow)[0].props.onClick();
+      expect(request).toHaveBeenCalledExactlyOnceWith(CONNECT_ROUTE, expect.objectContaining({ method: "POST",
+        body: JSON.stringify({ checkInNow: true, id: "a/b?" }) }));
+      expect(byType(nodes, "button").map(n => n.props.children)).toContain(zh.drawNow);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each([
-    [zh, ["签到成功，未抽奖", "添加账号", "立即签到"], ["未抽奖", "稍后", "立即签到"], ["是否已消耗", "当天不会自动重抽", "官方页面"]],
-    [en, ["Check-in succeeded", "No draw was made", "Add account", "Check in now"], ["No draw was made", "Check in now", "retry later"], ["whether a draw chance was used", "not retry automatically today", "official page"]],
+    [zh, ["重新登录", "添加账号", "立即抽奖"], ["稍后", "立即抽奖"], ["是否已消耗", "当天不会自动重抽", "官方页面"]],
+    [en, ["fresh login", "Add account", "Draw now"], ["Draw now", "retry later"], ["whether a draw chance was used", "not retry automatically today", "official page"]],
   ] as const)("shows account-specific recovery instructions in each locale", (copy, login, later, uncertain) => {
     H.clearStates(); H.reset();
     H.states[8] = ["loginRequired", "statusUnavailable", "unconfirmed"].map(kind => ({
@@ -238,6 +250,22 @@ describe("DumateModelCard cloud account pool tab structure", () => {
         headers: expect.objectContaining({ "x-dsh-dumate-write": "1" }), body: JSON.stringify({ setAutoCheckIn: true, id: "a/b?", enabled: true }) }));
       expect(boxes(renderAccounts()).map(n => n.props.checked)).toEqual([true, true]);
       expect(byRole(renderAccounts(), "alert")).toHaveLength(0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("saves the account's autoDraw opt-in independently from autoCheckIn", async () => {
+    const boxes = (nodes: Node[]) => byType(nodes, "input").filter(n => n.props["aria-label"]?.startsWith(zh.autoDraw));
+    const initial = boxes(setupAccounts());
+    expect(initial.map(n => n.props.checked)).toEqual([false, true]);
+    const request = vi.fn().mockResolvedValue(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", request);
+    try {
+      await initial[0].props.onChange({ target: { checked: true } });
+      expect(request).toHaveBeenCalledWith(CONNECT_ROUTE, expect.objectContaining({ method: "POST",
+        headers: expect.objectContaining({ "x-dsh-dumate-write": "1" }), body: JSON.stringify({ setAutoDraw: true, id: "a/b?", enabled: true }) }));
+      expect(boxes(renderAccounts()).map(n => n.props.checked)).toEqual([true, true]);
+      // autoCheckIn 勾选框不受影响。
+      expect(byType(renderAccounts(), "input").filter(n => n.props["aria-label"]?.startsWith(zh.autoCheckIn)).map(n => n.props.checked)).toEqual([false, true]);
     } finally { vi.unstubAllGlobals(); }
   });
 

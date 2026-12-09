@@ -10,14 +10,14 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { apply, Config, name, inject } from "../src/index";
 import {
-  PLUGIN_ID, CORDIS_ROW_ID, DUMATE_PROVIDER, CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, POINTS_ROUTE,
+  PLUGIN_ID, CORDIS_ROW_ID, DUMATE_PROVIDER, CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, DRAW_ROUTE, LOGIN_ROUTE, POINTS_ROUTE,
   CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL, ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNTS_FIELD, SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD, DEFAULT_ACCOUNT_REFRESH,
 } from "../src/contract";
-import { readPoints, readPointsSummary, checkIn, drawAfterCheckIn } from "../src/points-api";
+import { readPoints, readPointsSummary, checkIn, draw } from "../src/points-api";
 vi.mock("../src/points-api", () => ({
   POINTS_PAGE_SIZE: 20, readPoints: vi.fn(), readPointsSummary: vi.fn(),
-  checkIn: vi.fn(async () => {}), drawAfterCheckIn: vi.fn(async () => ({ kind: "skipped" })),
+  checkIn: vi.fn(async () => {}), draw: vi.fn(async () => ({ kind: "skipped" })),
 }));
 import { createLoginManager } from "../src/login-service";
 vi.mock("../src/login-service", async importOriginal => ({
@@ -221,22 +221,52 @@ describe("points routes", () => {
     expect(checkIn).not.toHaveBeenCalled();
     vi.mocked(checkIn).mockRejectedValueOnce(new Error("upstream failed"));
     expect(await submit("fixture", write)).toBe(502);
-    expect(drawAfterCheckIn).not.toHaveBeenCalled();
+    expect(draw).not.toHaveBeenCalled();
     expect(await submit("fixture", write)).toBe(200);
     expect(checkIn).toHaveBeenCalledWith(expect.objectContaining({ id: "fixture" }));
-    expect(drawAfterCheckIn).toHaveBeenCalledTimes(1);
+    // 签到路由绝不触发抽奖。
+    expect(draw).not.toHaveBeenCalled();
     expect(readStoredSettings(settingsFile).accounts?.[0].autoCheckIn).not.toBe(true);
     h.effects.forEach(release => release());
   });
 
-  it("shares automatic and simultaneous manual draws; reuses uncertain results after restart until Beijing midnight", async () => {
+  it("persists per-account autoDraw opt-in across restart and keeps it independent from autoCheckIn", async () => {
+    writeStoredSettings({ accounts: [fixture] }, settingsFile);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    const set = async (id: string, enabled: unknown, headers = {}) => {
+      const res = response();
+      await h.routes.get(CONNECT_ROUTE)!(request("POST", headers, { setAutoDraw: true, id, enabled }), res);
+      return res.statusCode;
+    };
+    try {
+      expect(await set("fixture", true)).toBe(403);
+      expect(await set("unknown", true, write)).toBe(400);
+      expect(await set("fixture", "true", write)).toBe(400);
+      expect(await set("fixture", true, write)).toBe(200);
+      expect(readStoredSettings(settingsFile).accounts?.[0]).toMatchObject({ autoDraw: true });
+      expect(readStoredSettings(settingsFile).accounts?.[0].autoCheckIn).toBeUndefined();
+      let restarted: ReturnType<typeof harness> | undefined;
+      try {
+        h.effects.forEach(release => release());
+        restarted = harness();
+        apply(restarted.ctx, {}, { settingsFile, desktopRoot: tempDir });
+        const res = response();
+        await restarted.routes.get(CONNECT_ROUTE)!(request("POST", write, { setAutoDraw: true, id: "fixture", enabled: false }), res);
+        expect(res.statusCode).toBe(200);
+        expect(readStoredSettings(settingsFile).accounts?.[0].autoDraw).not.toBe(true);
+      } finally { restarted?.effects.forEach(release => release()); }
+    } finally { /* h 已在内层释放 */ }
+  });
+
+  it("draws only via the dedicated route; coalesces simultaneous draws and reuses uncertain results after restart until Beijing midnight", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T15:59:00Z"));
-    writeStoredSettings({ accounts: [{ ...fixture, autoCheckIn: true }] }, settingsFile);
+    writeStoredSettings({ accounts: [fixture] }, settingsFile);
     let finish!: () => void;
-    vi.mocked(checkIn).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    vi.mocked(drawAfterCheckIn).mockImplementationOnce(async (_, beforePost) => {
+    vi.mocked(draw).mockImplementationOnce(async (_, beforePost) => {
       beforePost!();
+      await new Promise<void>(resolve => { finish = resolve; });
       throw new Error("response lost");
     });
     const setup = () => {
@@ -245,44 +275,37 @@ describe("points routes", () => {
       return h;
     };
     let h = setup();
-    const submit = async () => {
+    const submitDraw = async (host = h) => {
       const res = response();
-      await h.routes.get(CONNECT_ROUTE)!(request("POST", write, { checkInNow: true, id: fixture.id }), res);
+      await host.routes.get(DRAW_ROUTE)!(request("POST", write, { id: fixture.id }), res);
       expect(res.statusCode).toBe(200);
       return res.json();
     };
     const uncertain = { ok: true, draw: { kind: "unconfirmed" } };
     try {
-      const both = Promise.all([submit(), submit()]);
+      const both = Promise.all([submitDraw(), submitDraw()]);
       await vi.advanceTimersByTimeAsync(0);
-      expect(checkIn).toHaveBeenCalledTimes(1);
-      expect(drawAfterCheckIn).not.toHaveBeenCalled();
+      expect(draw).toHaveBeenCalledTimes(1);
+      expect(checkIn).not.toHaveBeenCalled();
       finish();
       expect(await both).toEqual([uncertain, uncertain]);
       h.effects.forEach(release => release());
       const h2 = setup();
-      const submit2 = async () => {
-        const res = response();
-        await h2.routes.get(CONNECT_ROUTE)!(request("POST", write, { checkInNow: true, id: fixture.id }), res);
-        expect(res.statusCode).toBe(200);
-        return res.json();
-      };
-      vi.mocked(checkIn).mockClear();
-      vi.mocked(drawAfterCheckIn).mockClear();
-      expect(await submit2()).toEqual(uncertain);
-      expect(checkIn).not.toHaveBeenCalled();
-      expect(drawAfterCheckIn).not.toHaveBeenCalled();
+      vi.mocked(draw).mockClear();
+      expect(await submitDraw(h2)).toEqual(uncertain);
+      expect(draw).not.toHaveBeenCalled();
       h2.effects.forEach(release => release());
-      vi.mocked(drawAfterCheckIn).mockClear();
       h = setup();
       vi.setSystemTime(new Date("2026-01-01T16:00:00Z"));
-      const draw = { kind: "points", points: 7 } as const;
-      vi.mocked(drawAfterCheckIn).mockImplementationOnce(async (_, beforePost) => { beforePost!(); return draw; });
-      expect(await submit()).toEqual({ ok: true, draw });
-      expect(drawAfterCheckIn).toHaveBeenCalledTimes(1);
+      const result = { kind: "points", points: 7 } as const;
+      vi.mocked(draw).mockImplementationOnce(async (_, beforePost) => { beforePost!(); return result; });
+      expect(await submitDraw()).toEqual({ ok: true, draw: result });
+      expect(draw).toHaveBeenCalledTimes(1);
+      // 抽奖路由不会调用签到 API（autoCheckIn 未开启，故全程无签到请求）。
+      expect(checkIn).not.toHaveBeenCalled();
       const res = response();
       await h.routes.get(STATUS_ROUTE)!(request("GET"), res);
-      expect(res.json().accounts[0].lastDraw).toEqual(draw);
+      expect(res.json().accounts[0].lastDraw).toEqual(result);
       expect(res.body).not.toContain(cookieText);
     } finally {
       h.effects.forEach(release => release());
@@ -303,15 +326,16 @@ describe("points routes", () => {
     try {
       const { account: { id } } = await post(CONNECT_ROUTE, { addAccount: true, cookie: cookieText, consoleCookieVerified: true });
       expect(readStoredSettings(settingsFile).accounts?.[0].consoleCookieVerified).toBeUndefined();
-      expect(await post(CONNECT_ROUTE, { checkInNow: true, id })).toEqual({ ok: true, draw: { kind: "loginRequired" } });
-      expect(drawAfterCheckIn).not.toHaveBeenCalled();
+      // 未验证 console cookie 时抽奖直接记住 loginRequired，不调用抽奖 API。
+      expect(await post(DRAW_ROUTE, { id })).toEqual({ ok: true, draw: { kind: "loginRequired" } });
+      expect(draw).not.toHaveBeenCalled();
       const fresh = cookieText + ";bce-long-term-sessionid=fixture";
       vi.mocked(createLoginManager).mockReturnValueOnce({ start: async () => fresh, cancel: vi.fn() });
       await post(LOGIN_ROUTE, { login: true });
       await vi.waitFor(() => expect(readStoredSettings(settingsFile).accounts).toMatchObject([{ id, cookie: fresh, consoleCookieVerified: true }]));
-      vi.mocked(drawAfterCheckIn).mockClear();
-      await post(CONNECT_ROUTE, { checkInNow: true, id });
-      expect(drawAfterCheckIn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id, cookie: fresh }), expect.any(Function));
+      vi.mocked(draw).mockClear();
+      await post(DRAW_ROUTE, { id });
+      expect(draw).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id, cookie: fresh }), expect.any(Function));
     } finally { h.effects.forEach(release => release()); }
   });
 
@@ -501,12 +525,12 @@ describe("host entry", () => {
   it("registers adapter/provider/discovery plus plugin routes, and releases them on dispose", () => {
     const h = harness();
     apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
-    expect([...h.routes.keys()].sort()).toEqual([CATALOG_ROUTE, CONNECT_ROUTE, LOGIN_ROUTE, POINTS_ROUTE, SAVE_ROUTE, STATUS_ROUTE].sort());
+    expect([...h.routes.keys()].sort()).toEqual([CATALOG_ROUTE, CONNECT_ROUTE, DRAW_ROUTE, LOGIN_ROUTE, POINTS_ROUTE, SAVE_ROUTE, STATUS_ROUTE].sort());
     for (const release of h.effects) release();
     expect(h.releases).toContain("adapter");
     expect(h.releases).toContain("directory");
     expect(h.releases).toContain("discovery");
-    for (const route of [CATALOG_ROUTE, CONNECT_ROUTE, SAVE_ROUTE, STATUS_ROUTE, LOGIN_ROUTE, POINTS_ROUTE]) {
+    for (const route of [CATALOG_ROUTE, CONNECT_ROUTE, DRAW_ROUTE, SAVE_ROUTE, STATUS_ROUTE, LOGIN_ROUTE, POINTS_ROUTE]) {
       expect(h.releases).toContain(route);
     }
   });
