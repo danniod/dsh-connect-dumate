@@ -2,11 +2,12 @@
  * 参考了谁：无第三方参考实现
  * 参考了什么：无
  * 改动了什么：积分余额/最近到期积分是官方接口的派生缓存，单独落盘为设置文件旁的 .points.json，
- *             避免按账号刷新频率反复重写含 Cookie 的设置文件；读取时逐条校验，坏条目直接丢弃。
+ *             避免按账号刷新频率反复重写含 Cookie 的设置文件；读取时逐条校验，坏条目直接丢弃，
+ *             并把旧版本写入的小数余额/到期额归一到整数展示口径。
  */
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { PointsExpiry, PointsSnapshot } from "./contract";
+import { roundPoints, type PointsExpiry, type PointsSnapshot } from "./contract";
 
 export type PointsCache = Record<string, PointsSnapshot>;
 
@@ -21,7 +22,7 @@ function expiry(value: unknown): PointsExpiry | null {
   const expiresAt = raw?.expiresAt;
   if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return null;
   if (typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt))) return null;
-  return { amount, expiresAt };
+  return { amount: roundPoints(amount), expiresAt };
 }
 
 function snapshot(value: unknown): PointsSnapshot | null {
@@ -32,7 +33,7 @@ function snapshot(value: unknown): PointsSnapshot | null {
   if (typeof balance !== "number" || !Number.isFinite(balance)) return null;
   if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt)) return null;
   if (raw.expiring !== undefined && raw.expiring !== null && expiry(raw.expiring) === null) return null;
-  return { balance, expiring: expiry(raw.expiring), updatedAt };
+  return { balance: roundPoints(balance), expiring: expiry(raw.expiring), updatedAt };
 }
 
 /** 读取派生缓存；文件缺失、格式错误或条目损坏时返回可用部分，绝不抛错。 */

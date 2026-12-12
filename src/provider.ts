@@ -22,8 +22,11 @@ export interface DumateProviderOptions {
   env?: (name: string) => string | undefined;
   /** 显式注入的 fetch；缺省用全局 fetch。 */
   fetchImpl?: typeof fetch;
-  /** 云端取票：宿主侧账号池每次调用返回「当前选号账号 + 模型 token」；无账号返回 null。 */
-  cloudTicket?: () => Promise<{ accountId: string; token: string } | null>;
+  /**
+   * 云端取票：宿主侧账号池每次调用返回「当前选号账号 + 模型 token」；
+   * 无可用账号返回 null，登录态失效返回 { sessionExpired: true }——两者对用户的处置完全不同。
+   */
+  cloudTicket?: () => Promise<{ accountId: string; token: string } | { sessionExpired: true } | null>;
   /**
    * 附件服务：mm 档把图片块读成 base64 上行时才需要。
    * 缺省时图片降级为占位文本，请求本身依然成立。
@@ -619,11 +622,18 @@ export class DumateAdapter extends LlmAdapter {
       yield* terminateWithFailure({ message: "DuMate 云端模式不支持此模型", code: "INVALID_MODEL" });
       return;
     }
-    let ticket: { accountId: string; token: string } | null = null;
+    let ticket: { accountId: string; token: string } | { sessionExpired: true } | null = null;
     try {
       ticket = await this.options.cloudTicket?.() ?? null;
     } catch {
       ticket = null;
+    }
+    if (ticket !== null && "sessionExpired" in ticket) {
+      yield* terminateWithFailure({
+        message: "DuMate 登录状态已失效，请到设置页的账号列表点「重新登录」后再试",
+        code: "SESSION_EXPIRED",
+      });
+      return;
     }
     if (ticket === null) {
       yield* terminateWithFailure({ message: "DuMate 账号池里没有可用账号，请先在账号页添加账号", code: "NOT_CONFIGURED" });

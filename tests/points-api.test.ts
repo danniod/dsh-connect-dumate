@@ -4,7 +4,7 @@
  * 改动了什么：以离线 mock fetch 覆盖 src/points-api.ts 的余额/流水/签到/抽奖各分支与错误折叠，不访问真实账号、不写盘
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkIn, draw, expiringFromQuota, readPoints } from "../src/points-api";
+import { checkIn, draw, expiringFromQuota, readPoints, readPointsSummary } from "../src/points-api";
 
 const account = { id: "test", cookie: 'BDUSS=private; bce-user-info="token;value"', createdAt: 0, enabled: true };
 const ok = (result: unknown) => ({ code: 0, result });
@@ -26,7 +26,7 @@ describe("readPoints", () => {
       incremental: [{ status: "active", totalPoints: 10, usedPoints: 4, expireDate: 2000000000 }] }),
       ok({ list: [{ createdAt: 2, pointsChange: "5", changeType: "free_grant", expiredAt: 3600 }] }),
       ok({ list: [{ createdAt: "3", pointsChange: "-2.5", skillAPICode: "test" }] }));
-    expect(await readPoints(account)).toEqual({ balance: 9.5, expiring: { amount: 6, expiresAt: "2033-05-18T03:33:20.000Z" }, total: 1, records: [
+    expect(await readPoints(account)).toEqual({ balance: 10, expiring: { amount: 6, expiresAt: "2033-05-18T03:33:20.000Z" }, total: 1, records: [
       { time: "1970-01-01T00:00:03.000Z", description: "技能使用", amount: -2.5, kind: "usage", expiresAt: null },
       { time: "1970-01-01T00:00:02.000Z", description: "free_grant", amount: 5, kind: "charge", expiresAt: "1970-01-01T01:00:00.000Z" },
     ] });
@@ -35,6 +35,17 @@ describe("readPoints", () => {
     expect(urls[0]!.searchParams.get("ignoreLoginBonus")).toBe("true");
     for (const url of urls.slice(1)) expect(Number(url.searchParams.get("endAt"))).toBeGreaterThan(Number(url.searchParams.get("startAt")));
     expect(fetcher.mock.calls.every(([url, init]) => url.startsWith("https://www.dumate.cn/") && init.method === "GET" && init.redirect === "error")).toBe(true);
+  });
+  it("rounds a fractional balance and expiring amount to whole points", async () => {
+    mock(ok({ totalPoints: "12.4", usedPoints: "0.1",
+      incremental: [
+        { status: "active", totalPoints: 10, usedPoints: 4.4, expireDate: 2000000000 },
+        { status: "active", totalPoints: 10, usedPoints: 5.9, expireDate: 2000000000 },
+      ] }),
+      ok({ list: [] }), ok({ list: [] }));
+    const summary = await readPointsSummary(account);
+    expect(summary.balance).toBe(12);
+    expect(summary.expiring).toEqual({ amount: 10, expiresAt: "2033-05-18T03:33:20.000Z" });
   });
   it("keeps known zeros and empty lists", async () => {
     mock(ok({ totalPoints: 0, usedPoints: 0 }), ok({ list: [] }), ok({ list: [] }));
@@ -66,6 +77,16 @@ describe("expiringFromQuota", () => {
       .toEqual({ amount: 5, expiresAt: "2033-05-18T03:33:20.000Z" });
     expect(expiringFromQuota({ subscription: { totalPoints: 8, usedPoints: 3, pointsExpireDate: "2033-05-18T03:33:20.000Z" } }))
       .toEqual({ amount: 5, expiresAt: "2033-05-18T03:33:20.000Z" });
+  });
+  it("rounds the summed same-day remainder instead of truncating it", () => {
+    expect(expiringFromQuota({ incremental: [
+      { status: "active", totalPoints: 10, usedPoints: 4.2, expireDate: 2000000000 },
+      { status: "active", totalPoints: 10, usedPoints: 4.3, expireDate: 2000000000 },
+    ] })).toEqual({ amount: 12, expiresAt: "2033-05-18T03:33:20.000Z" });
+    // 取整后归零即视为没有可展示的到期积分。
+    expect(expiringFromQuota({ incremental: [
+      { status: "active", totalPoints: 10, usedPoints: 9.6, expireDate: 2000000000 },
+    ] })).toBeNull();
   });
   it("returns null without a positive nearest balance", () => {
     expect(expiringFromQuota({})).toBeNull();

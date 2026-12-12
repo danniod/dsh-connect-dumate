@@ -8,7 +8,7 @@ import { describe, it, expect } from "vitest";
 import {
   findModelList, parseUpstreamConfig, displayNameOf, identityKeyOf,
   toDiscoveredModels, summariseCatalog, DEFAULT_PROVIDER,
-  parseLocalProviderConfig, parseLiveProvider, LOCAL_MODEL_LIMIT, autoGroupModels,
+  MODEL_LIMIT, autoGroupModels, parseCloudModels,
 } from "../src/catalog";
 import type { DumateModel } from "../src/contract";
 import { DEFAULT_CONTEXT_BUDGET } from "../src/context-budget";
@@ -26,6 +26,42 @@ const payload = {
     ],
   },
 };
+
+describe("cloud gateway catalog parsing", () => {
+  const gateway = (rows: unknown[]) => ({ object: "list", data: rows });
+  const entry = (id: string, over: Record<string, unknown> = {}) => ({
+    id, object: "model", limit: { input: 1000000, output: 128000 },
+    modalities: { input: ["text"], output: ["text"] }, thinking: { mode: "never" }, ...over,
+  });
+
+  it("reads the data array with its own shape instead of the opencode dictionary", () => {
+    const models = parseCloudModels(gateway([entry("glm-5"), entry("model-text", { limit: { input: 1000000, output: 384000 } })]));
+    expect(models?.map((m) => [m.id, m.contextWindow, m.maxOutputTokens])).toEqual([
+      ["glm-5", 1000000, 128000], ["model-text", 1000000, 384000],
+    ]);
+    expect(parseCloudModels({ models: [entry("x")] })).toBeUndefined();
+    expect(parseCloudModels({ data: [] })).toEqual([]);
+  });
+
+  it("drops non-chat, output-less and non-text models but keeps the auto sub-ids", () => {
+    const models = parseCloudModels(gateway([
+      entry("glm-5"), entry("dm-auto-model/text.L1"), entry("qwen3-embedding-4b"),
+      entry("model-routing"), entry("no-output", { limit: { input: 1000 } }),
+      entry("image-out", { modalities: { input: ["text"], output: ["image"] } }),
+      entry("no-modalities", { modalities: undefined }),
+      entry("glm-5"),
+    ]));
+    expect(models?.map((m) => m.id)).toEqual(["glm-5", "dm-auto-model/text.L1"]);
+  });
+
+  it("maps modalities.input to the multimodal flag and keeps the exact id as the name", () => {
+    const [vision, text] = parseCloudModels(gateway([
+      entry("BG-5.6-S", { modalities: { input: ["text", "image"], output: ["text"] } }), entry("glm-5"),
+    ]))!;
+    expect(vision).toMatchObject({ id: "BG-5.6-S", name: "BG-5.6-S", multimodalFlag: true });
+    expect(text).toMatchObject({ multimodalFlag: false });
+  });
+});
 
 describe("upstream catalog parsing", () => {
   it("finds a model array in a data holder", () => {
@@ -99,96 +135,6 @@ describe("upstream catalog parsing", () => {
   });
 });
 
-describe("local provider config parsing", () => {
-  it("keeps chat-capable models, drops utility ids and deduplicates by id", () => {
-    const models = parseLocalProviderConfig({
-      provider: {
-        QianfanPersonalQuota: {
-          options: { baseURL: "http://127.0.0.1:52493/api/qianfanproxy/v1" },
-          models: {
-            "glm-5": {
-              id: "glm-5", name: "Qianfan GLM-5",
-              limit: { input: 192000, output: 128000 },
-              modalities: { input: ["text", "image"], output: ["text"] },
-            },
-            "glm-53": {
-              id: "glm-53", name: "GLM 5.3",
-              limit: { input: 1048576, output: 65536 },
-              modalities: { input: ["text"], output: ["text"] },
-            },
-            "duplicate-id": {
-              id: "glm-5", name: "Duplicate",
-              limit: { input: 192000, output: 128000 },
-              modalities: { input: ["text"], output: ["text"] },
-            },
-            "qwen3-embedding-4b": {
-              id: "qwen3-embedding-4b", limit: { input: 8192, output: 4096 },
-              modalities: { input: ["text"], output: ["text"] },
-            },
-            "model-routing": {
-              id: "model-routing", limit: { input: 8192, output: 4096 },
-              modalities: { input: ["text"], output: ["text"] },
-            },
-            "no-output": {
-              id: "no-output", limit: { input: 8192, output: 0 },
-              modalities: { input: ["text"], output: ["text"] },
-            },
-            "image-only": {
-              id: "image-only", limit: { input: 8192, output: 4096 },
-              modalities: { input: ["image"], output: ["image"] },
-            },
-          },
-        },
-      },
-    });
-    expect(models.map((m) => m.id)).toEqual(["glm-5", "glm-53"]);
-    expect(models[0]).toMatchObject({
-      id: "glm-5", name: "Qianfan GLM-5", cli: false, creditMultiplier: null,
-      contextWindow: 192000, maxOutputTokens: 128000, reasoning: false,
-      multimodalFlag: true,
-    });
-    expect(models[0].rawFieldKeys).toContain("modalities");
-    expect(models[1]).toMatchObject({ contextWindow: 1048576, maxOutputTokens: 65536, multimodalFlag: false });
-    expect(parseLocalProviderConfig(null)).toEqual([]);
-  });
-
-  it("caps a large config at LOCAL_MODEL_LIMIT", () => {
-    const models: Record<string, unknown> = {};
-    for (let i = 0; i < LOCAL_MODEL_LIMIT + 5; i += 1) {
-      models["m" + String(i)] = {
-        id: "m" + String(i), limit: { input: 8192, output: 4096 },
-        modalities: { input: ["text"], output: ["text"] },
-      };
-    }
-    const parsed = parseLocalProviderConfig({ provider: { p: { models } } });
-    expect(parsed).toHaveLength(LOCAL_MODEL_LIMIT);
-    expect(parsed.at(-1)!.id).toBe("m" + String(LOCAL_MODEL_LIMIT - 1));
-  });
-
-  it("falls back to a slim /provider payload without modalities", () => {
-    const payload = {
-      all: [
-        { id: "QianfanPersonalQuota", models: {
-          "glm-5": { id: "glm-5", name: "Qianfan GLM-5", limit: { context: 192000, input: 192000, output: 128000 }, capabilities: ["temperature"] },
-          "model-artifact-validate": { id: "model-artifact-validate", limit: { context: 192000, output: 128000 } },
-        } },
-        { id: "qianfan-multimodal", models: {
-          "model-mm": { id: "model-mm", limit: { output: 128000 } },
-        } },
-      ],
-      default: "glm-5", connected: [],
-    };
-    const live = parseLiveProvider(payload);
-    expect(live.map((m) => m.id)).toEqual(["glm-5"]);
-    expect(live[0]).toMatchObject({
-      id: "glm-5", name: "Qianfan GLM-5", contextWindow: 192000,
-      maxOutputTokens: 128000, multimodalFlag: null,
-    });
-    expect(parseLiveProvider({ all: [] })).toEqual([]);
-    expect(parseLiveProvider(null)).toEqual([]);
-  });
-});
-
 describe("auto model folding", () => {
   /** 六条真实自动模型（两个通道 × 三档），限制逐档不同以便验证折叠取值。 */
   function sixChildren() {
@@ -200,13 +146,10 @@ describe("auto model folding", () => {
       "mm.L1": { input: 1048576, output: 1048576 },
       "mm.L2": { input: 983040, output: 128000 },
     };
-    return parseLocalProviderConfig({ provider: { QianfanPersonalQuota: { models: Object.fromEntries(
-      Object.entries(limits).map(([suffix, limit]) => ["key-" + suffix, {
-        id: "dm-auto-model/" + suffix,
-        limit,
-        modalities: { input: ["text", "image"], output: ["text"] },
-      }]),
-    ) } } });
+    return parseCloudModels({ object: "list", data: Object.entries(limits).map(([suffix, limit]) => ({
+      id: "dm-auto-model/" + suffix, object: "model", limit,
+      modalities: { input: ["text", "image"], output: ["text"] },
+    })) })!;
   }
 
   it("folds the six real entries into one auto entry per channel", () => {

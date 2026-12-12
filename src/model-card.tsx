@@ -13,9 +13,9 @@ import {
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
   SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
   AUTO_MODEL_FIELD, AUTO_MODEL_LEVEL_LABELS, AUTO_MODEL_TRACKS, AUTO_MODEL_VIP_LEVELS,
-  DEFAULT_AUTO_LEVELS, autoGroupIdOf, autoLevelsOf, autoTrackOfGroupId, levelsOf,
+  DEFAULT_AUTO_LEVELS, autoGroupIdOf, autoLevelsOf, autoTrackOfGroupId, levelsOf, roundPoints,
   type AutoLevels, type AutoModelLevel, type AutoModelTrack,
-  type DrawResult, type CardCopy, type DumateCatalogSnapshot, type SettingsPanel,
+  type DrawResult, type CardCopy, type DumateCatalogResponse, type DumateCatalogSnapshot, type SettingsPanel,
   type CloudAccountPublic, type CloudLoginState, type CloudConnectionSnapshot, type ScheduleMode,
   type PointsExpiry, type PointsSnapshot,
 } from "./contract";
@@ -44,10 +44,16 @@ type PointsView = {
 
 type PointsDisplay = { balance: number | null; expiring: PointsExpiry | null };
 
-/** 实时结果优先；未查询或查询中时回退到 STATUS 下发的落盘快照。 */
+/** 实时结果优先；未查询或查询中时回退到 STATUS 下发的落盘快照。展示口径一律取整。 */
 function displayPoints(account: CloudAccountPublic, live: PointsView | null): PointsDisplay | null {
-  if (live?.id === account.id && live.phase === "ready") return { balance: live.balance, expiring: live.expiring };
-  return account.points ?? null;
+  const source = live?.id === account.id && live.phase === "ready"
+    ? { balance: live.balance, expiring: live.expiring }
+    : account.points ?? null;
+  if (source === null) return null;
+  return {
+    balance: source.balance === null ? null : roundPoints(source.balance),
+    expiring: source.expiring === null ? null : { ...source.expiring, amount: roundPoints(source.expiring.amount) },
+  };
 }
 
 function expiringLabel(expiring: PointsExpiry | null, t: CardInjected["t"]): string | null {
@@ -57,6 +63,8 @@ function expiringLabel(expiring: PointsExpiry | null, t: CardInjected["t"]): str
 
 export interface CardInjected {
   t: (key: keyof CardCopy) => string;
+  /** 每次打开设置页递增；直接挂成面板插槽时缺省，等价于首次打开。 */
+  openRevision?: number;
   settingsScope?: {
     getSnapshot(): { value?: unknown };
     subscribe(listener: () => void): () => void;
@@ -99,6 +107,17 @@ function asSnapshot<T>(value: unknown): T | null {
 
 function budgetsOf(value: unknown): Readonly<Record<string, number>> {
   return normaliseContextBudgets(fieldOf(value, CONTEXT_BUDGETS_FIELD));
+}
+
+/** 模型来源只做展示：云端网关（附最近一次取到目录的时间），或取不到时的 model-text 回退项。 */
+function catalogSourceLabel(source: string | undefined, discoveredAt: number | null | undefined, t: CardInjected["t"]): string {
+  const updated = typeof discoveredAt === "number" && Number.isFinite(discoveredAt)
+    ? t("diagSourceUpdated").replace("{time}", formatTimestampMinute(discoveredAt)) : null;
+  const label = source === "cloud" ? t("diagSourceCloud")
+    : source === "fallback" ? t("diagSourceFallback")
+    : null;
+  if (label === null) return updated ?? t("contextUnknown");
+  return updated === null ? label : label + " · " + updated;
 }
 
 function refreshOf(value: unknown): number {
@@ -146,6 +165,11 @@ function formatTime(value: number | null): string {
   try { return new Date(value).toLocaleString(); } catch { return "—"; }
 }
 
+/** 时间戳到分钟：诊断页展示「模型来源 · 何时更新」用，与流水时间同一口径。 */
+function formatTimestampMinute(value: number): string {
+  return formatMinute(new Date(value).toISOString());
+}
+
 function formatMinute(value: string): string {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return value;
@@ -174,7 +198,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const { t } = props;
   const [panel, setPanel] = React.useState<SettingsPanel>("accounts");
   const [state, setState] = React.useState<CardState>(() => initialCardState([]));
-  const [catalog, setCatalog] = React.useState<DumateCatalogSnapshot | null>(null);
+  const [catalog, setCatalog] = React.useState<(DumateCatalogSnapshot & { source?: string }) | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [retrying, setRetrying] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -196,6 +220,10 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const [queryTo, setQueryTo] = React.useState(() => defaultDateRange().to);
   const [queryPage, setQueryPage] = React.useState(1);
   const pointsRequest = React.useRef(0);
+  /** 设置类字段的写入序号：只有最后发出的那一轮整 STATUS 可以回写设置，旧轮次晚到也不许覆盖。 */
+  const settingsRequest = React.useRef(0);
+  /** 账号投影的写入序号：重查回执与 STATUS 都改账号，同样只让最新一次落地。 */
+  const accountsRequest = React.useRef(0);
   const [checkIns, setCheckIns] = React.useState<Record<string, "checkingIn" | "checkedIn" | "checkInFailed">>({});
   const [draws, setDraws] = React.useState<Record<string, "drawing" | "drawFailed">>({});
   const [autoSaving, setAutoSaving] = React.useState<string | null>(null);
@@ -224,21 +252,16 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     }, delay);
   }, []);
 
-  const applyStatus = React.useCallback((status: Record<string, unknown>, ids: readonly string[]) => {
+  /**
+   * 只有整轮 STATUS 才带设置类字段；单独的账号投影响应（CONNECT_ROUTE 的刷新回执）不含它们，
+   * 拿它当 STATUS 用会把模型草稿、预算、刷新频率和调度模式一起清成默认值。
+   */
+  const applySettings = React.useCallback((status: Record<string, unknown>, ids: readonly string[]) => {
     const savedIds = enabledIdsOf(status);
     const savedBudgets = budgetsOf(status);
-    const nextConnection = asSnapshot<CloudConnectionSnapshot>(status["connection"]);
-    const nextAccounts = accountsOf(status);
-    const nextLogin = asSnapshot<CloudLoginState>(status["login"]);
     const nextSchedule = scheduleOf(status);
-    const nextActive = activeIdOf(status);
-    setConfigured(status["configured"] === true);
-    setConnection(nextConnection);
-    setAccounts(nextAccounts);
-    setLogin(nextLogin);
     setScheduleMode((currentDraft) => currentDraft === savedSchedule ? nextSchedule : currentDraft);
     setSavedSchedule(nextSchedule);
-    setActiveAccountId(nextActive);
     // 频率未在编辑中时才用已保存值刷新，避免轮询覆盖草稿。
     setAccountRefresh((currentDraft) => currentDraft === savedRefresh ? refreshOf(status) : currentDraft);
     setSavedRefresh(refreshOf(status));
@@ -248,8 +271,19 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     ));
   }, [savedRefresh, savedSchedule]);
 
+  /** 账号公开投影：任何带 accounts 的响应都能更新它，与设置草稿互不影响。 */
+  const applyAccounts = React.useCallback((status: Record<string, unknown>) => {
+    setConfigured(status["configured"] === true);
+    setConnection(asSnapshot<CloudConnectionSnapshot>(status["connection"]));
+    setAccounts(accountsOf(status));
+    setLogin(asSnapshot<CloudLoginState>(status["login"]));
+    setActiveAccountId(activeIdOf(status));
+  }, []);
+
   const load = React.useCallback(async () => {
     const revision = autoRevision.current;
+    const settings = ++settingsRequest.current;
+    const accounts = ++accountsRequest.current;
     setBusy(true);
     setError(null);
     try {
@@ -267,11 +301,15 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
         return;
       }
       if (readiness === "error") throw new Error("HTTP " + catalogResponse.status + "/" + statusResponse.status);
-      const snapshot = (await catalogResponse.json()) as DumateCatalogSnapshot;
+      const snapshot = (await catalogResponse.json()) as DumateCatalogSnapshot & { source?: string };
       const status = (await statusResponse.json()) as Record<string, unknown>;
       const ids = snapshot.models.map((model) => model.id);
       setCatalog(snapshot);
-      if (revision === autoRevision.current) applyStatus(status, ids);
+      if (revision === autoRevision.current) {
+        // 两个来源分别判定：设置只认最后发出的整轮 STATUS；账号只认最后发出的账号写入。
+        if (accounts === accountsRequest.current) applyAccounts(status);
+        if (settings === settingsRequest.current) applySettings(status, ids);
+      }
       if (retryTimer.current !== null) { clearTimeout(retryTimer.current); retryTimer.current = null; }
       retryDelay.current = STATUS_RETRY_BASE_MS;
       setRetrying(false);
@@ -282,27 +320,90 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
     } finally {
       setBusy(false);
     }
-  }, [t, scheduleRetry, applyStatus]);
+  }, [t, scheduleRetry, applyAccounts, applySettings]);
 
   /** 立即刷新：只重新拉取账号池/登录等公开状态，不动模型草稿。 */
   const refreshAccounts = React.useCallback(async () => {
     const revision = autoRevision.current;
+    const settings = ++settingsRequest.current;
+    const accounts = ++accountsRequest.current;
     setDetecting(true);
     try {
       const response = await fetch(STATUS_ROUTE, { method: "GET", headers: { accept: "application/json" }, cache: "no-store" });
       if (!response.ok) throw new Error("HTTP " + response.status);
       const status = (await response.json()) as Record<string, unknown>;
-      if (revision === autoRevision.current) applyStatus(status, catalog?.models.map((m) => m.id) ?? state.saved);
+      if (revision === autoRevision.current) {
+        if (accounts === accountsRequest.current) applyAccounts(status);
+        if (settings === settingsRequest.current) applySettings(status, catalog?.models.map((m) => m.id) ?? state.saved);
+      }
     } catch {
       setError(t("error"));
     } finally {
       setDetecting(false);
     }
-  }, [t, applyStatus, catalog, state.saved]);
+  }, [t, applyAccounts, applySettings, catalog, state.saved]);
+
+  /**
+   * 打开设置页的主动刷新：让宿主按当前账号池去上游重取余额与即将过期余额，
+   * 再把刷新后的公开投影合回本地，用户一进来看到的就是最新值而不是上一次的落盘快照。
+   */
+  const refreshPointsNow = React.useCallback(async () => {
+    const revision = autoRevision.current;
+    const accounts = ++accountsRequest.current;
+    try {
+      const response = await fetch(CONNECT_ROUTE, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ refreshPoints: true }),
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const detail = (await response.json()) as Record<string, unknown>;
+      if (detail.ok !== true) throw new Error("refresh rejected");
+      // 只合账号投影：这个响应不携带模型清单/预算/刷新频率/调度，交给 applyStatus 会清空草稿。
+      if (revision === autoRevision.current && accounts === accountsRequest.current) applyAccounts(detail);
+    } catch {
+      // 主动刷新失败不影响已展示的落盘快照，也不打断页面其它交互。
+    }
+  }, [applyAccounts]);
+
+  /** 「从 DuMate 刷新」：POST CATALOG_ROUTE 让宿主重取云端实时目录，成功后整轮刷新目录与设置。 */
+  const refreshCatalog = React.useCallback(async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(CATALOG_ROUTE, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-dsh-dumate-write": "1" },
+        body: JSON.stringify({ refreshCatalog: true }),
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const detail = (await response.json()) as DumateCatalogResponse;
+      // 云端取不到时宿主保留旧目录；按原因如实提示，而不是假装刷新成功。
+      if (detail.refreshed !== true) {
+        const reason = detail.refreshFailure;
+        setError(reason === "no-account" ? t("refreshCatalogNoAccount")
+          : reason === "session-expired" ? t("refreshCatalogSessionExpired")
+          : t("refreshCatalogFailed"));
+        if (reason === "session-expired") await load();
+        return;
+      }
+      await load();
+    } catch {
+      setError(t("refreshCatalogFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }, [t, load]);
 
   React.useEffect(() => { loadRef.current = load; }, [load]);
   React.useEffect(() => { detectRef.current = refreshAccounts; }, [refreshAccounts]);
   React.useEffect(() => { void load(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, []);
+  React.useEffect(() => {
+    void refreshPointsNow();
+    /* eslint-disable-line react-hooks/exhaustive-deps */
+  }, [props.openRevision]);
 
   /** 能力页频率 > 0 时按间隔刷新账号池；0（关闭）时不轮询，仍可手动刷新。 */
   React.useEffect(() => {
@@ -610,7 +711,9 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
             const shown = displayPoints(account, points);
             const expiry = shown === null ? null : expiringLabel(shown.expiring, t);
             return <div className="dm-account" role="group" aria-label={account.nickname} key={account.id}>
-            <div><strong>{account.nickname}</strong>{account.lastError && <span> · {t("accountStatusError")}</span>}
+            <div><strong>{account.nickname}</strong>{account.lastError === "session-expired"
+              ? <span role="alert" className="dm-session-expired"> · {t("sessionExpired")}</span>
+              : account.lastError && <span> · {t("accountStatusError")}</span>}
               <span className="dm-account-balance">{t("pointsBalance")}: {shown !== null ? shown.balance ?? t("pointsUnknown") : points?.id === account.id && points.phase === "loading" ? t("pointsLoading") : "—"}</span>
               {expiry !== null && <small className="dm-account-expiring">{expiry}</small>}</div>
             <small className="dm-subtle">{t("lastUsed")}: {formatTime(account.lastUsedAt)}</small>
@@ -632,6 +735,8 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
               {draws[account.id] === "drawFailed" && <span role="alert">{t("drawFailed")}</span>}
               {account.lastDraw && <span role="status">{drawLabel(account.lastDraw, t)}</span>}
               <button className="dm-action" type="button" onClick={() => readPoints(account.id)}>{points?.id === account.id ? t("refreshPoints") : t("viewPoints")}</button>
+              {account.lastError === "session-expired" && <button className="dm-action dm-primary" type="button"
+                disabled={loginBusy} onClick={() => startLogin()}>{loginBusy ? t("reloginRunning") : t("relogin")}</button>}
               <button className="dm-action" type="button" onClick={() => void removeAccount(account.id)}>{t("removeAccount")}</button></div>
           </div>;
           })}
@@ -734,7 +839,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
   const modelsPanel = (
     <div role="tabpanel" id={"dumate-panel-models"} aria-labelledby={"dumate-tab-models"}>
       <div className="dm-row">
-        <button type="button" onClick={() => void load()} disabled={busy}>{t("refresh")}</button>
+        <button type="button" onClick={() => void refreshCatalog()} disabled={busy}>{t("refresh")}</button>
         <button type="button" onClick={save} disabled={!allDirty || busy}>{t("save")}</button>
         <button type="button" onClick={() => {
           setState((p) => discardCard(p));
@@ -871,7 +976,7 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
         <h3>{t("diagnosticTitle")}</h3>
         <span className="dm-hint">{t("diagnosticHint")}</span>
         <span aria-label={t("diagConnection")}>{t("diagConnection")}: {modeLabel}</span>
-        <span aria-label={t("diagSource")}>{t("diagSource")}: {connection?.mode === "cloud" ? "cloud" : t("contextUnknown")}</span>
+        <span aria-label={t("diagSource")}>{t("diagSource")}: {catalogSourceLabel(catalog?.source, catalog?.discoveredAt, t)}</span>
         <span aria-label={t("diagModels")}>{t("diagModels")}: {catalog?.totalModels ?? 0}</span>
         <span aria-label={t("diagEnabled")}>{t("diagEnabled")}: {state.saved.length}</span>
         <span aria-label={t("diagStatus")}>{t("diagStatus")}: {statusLabel}</span>

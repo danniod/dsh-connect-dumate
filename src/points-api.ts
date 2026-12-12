@@ -4,7 +4,7 @@
  * 改动了什么：仅实现余额与近 30 日流水的只读查询、逐账号签到；抽奖协议沿用本项目历史提交 32143c2:src/console-upstream.ts 的
  *             console.bce.baidu.com growth-plan/draw，先查剩余次数再抽、写占位防重复、北京时间每天一次；不打包上游源码，Cookie 不回显，错误折叠为固定文案
  */
-import { POINTS_PAGE_SIZE, type CloudAccount, type DrawResult, type PointsExpiry } from "./contract";
+import { POINTS_PAGE_SIZE, roundPoints, type CloudAccount, type DrawResult, type PointsExpiry } from "./contract";
 export { POINTS_PAGE_SIZE };
 import { WEB_HOST } from "./web-session";
 
@@ -127,7 +127,7 @@ function quotaRows(result: Record<string, unknown>): Record<string, unknown>[] {
   return rows;
 }
 
-/** 取最近到期日，并把同一到期日的剩余积分累加；没有正余额时返回 null。 */
+/** 取最近到期日，把同一到期日的剩余积分累加后四舍五入；取整后没有正余额时返回 null。 */
 export function expiringFromQuota(raw: unknown): PointsExpiry | null {
   const result = object(raw);
   if (result === undefined) return null;
@@ -142,9 +142,9 @@ export function expiringFromQuota(raw: unknown): PointsExpiry | null {
   }
   if (packages.length === 0) return null;
   const nearest = Math.min(...packages.map((entry) => entry.expires));
-  const amount = packages.filter((entry) => entry.expires === nearest).reduce((sum, entry) => sum + entry.remaining, 0);
+  const amount = roundPoints(packages.filter((entry) => entry.expires === nearest).reduce((sum, entry) => sum + entry.remaining, 0));
   if (amount <= 0) return null;
-  return { amount: Math.round(amount * 100) / 100, expiresAt: new Date(nearest * 1000).toISOString() };
+  return { amount, expiresAt: new Date(nearest * 1000).toISOString() };
 }
 
 export async function readPointsSummary(account: CloudAccount): Promise<PointsSummary> {
@@ -154,7 +154,7 @@ export async function readPointsSummary(account: CloudAccount): Promise<PointsSu
   const total = numeric(result?.totalPoints);
   const used = numeric(result?.usedPoints);
   if (result === undefined || total === null || used === null) throw new Error("积分接口请求失败");
-  return { balance: total - used, expiring: expiringFromQuota(result) };
+  return { balance: roundPoints(total - used), expiring: expiringFromQuota(result) };
 }
 
 export async function readPoints(account: CloudAccount, queryInput: PointsQuery = {}): Promise<Points> {

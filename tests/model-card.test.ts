@@ -176,11 +176,15 @@ describe("DumateModelCard cloud account pool tab structure", () => {
 
   it("shows manual draw results only on the requested account and yields to refreshed draw history", async () => {
     const nodes = setupAccounts();
-    const request = vi.fn().mockResolvedValueOnce(Response.json({ ok: true, draw: { kind: "points", points: 0 } }))
-      .mockResolvedValueOnce(Response.json({ models: [] }))
-      .mockResolvedValueOnce(Response.json({ [ACCOUNTS_FIELD]: accountsFixture.map((account, i) => ({
+    const request = vi.fn(async (url: string) => {
+      if (url === DRAW_ROUTE) return Response.json({ ok: true, draw: { kind: "points", points: 0 } });
+      // 「从 DuMate 刷新」成功后宿主回 refreshed:true，卡片再整轮重取目录与账号投影。
+      if (url === CATALOG_ROUTE) return Response.json({ refreshed: true, models: [] });
+      if (url === STATUS_ROUTE) return Response.json({ [ACCOUNTS_FIELD]: accountsFixture.map((account, i) => ({
         ...account, lastDraw: i ? { kind: "prize", name: "Mug" } : { kind: "points", points: 12 },
-      })) }));
+      })) });
+      throw new Error("unexpected route");
+    });
     const statuses = (nickname: string) => {
       const group = byRole(renderAccounts(), "group").find(n => n.props["aria-label"] === nickname)!;
       return byRole(walk(group), "status").map(n => n.props.children);
@@ -197,6 +201,83 @@ describe("DumateModelCard cloud account pool tab structure", () => {
       expect(statuses("Alpha")).not.toContain("最近抽奖：抽到 0 积分");
       expect(statuses("Beta")).toContain(zh.drawPrize + "Mug");
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("refreshes the catalogue from DuMate through a guarded POST and reloads on success", async () => {
+    const nodes = setupAccounts();
+    const cloudModel = model("glm-5", "GLM-5", 1000000);
+    const request = vi.fn(async (url: string) => {
+      // POST 是「从 DuMate 刷新」，GET 是随后的整轮目录重取；两者都要回云端目录。
+      if (url === CATALOG_ROUTE) return Response.json({ refreshed: true, source: "cloud", totalModels: 1, cliModels: 0, models: [cloudModel] });
+      if (url === STATUS_ROUTE) return Response.json({ [ACCOUNTS_FIELD]: accountsFixture });
+      throw new Error("unexpected route");
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      await byType(nodes, "button").find(n => n.props.children === zh.refresh)!.props.onClick();
+      expect(request).toHaveBeenCalledWith(CATALOG_ROUTE, expect.objectContaining({
+        method: "POST", headers: expect.objectContaining({ "x-dsh-dumate-write": "1" }),
+        body: JSON.stringify({ refreshCatalog: true }),
+      }));
+      // 成功后重新拉 STATUS，并展示云端实时目录里的模型。
+      await vi.waitFor(() => {
+        const text = walk(renderAccounts()).flatMap(n => [n.props.children].flat(Infinity).filter(c => typeof c === "string")).join("");
+        expect(text).toContain("glm-5");
+      });
+      expect(request.mock.calls.some(([url]) => url === STATUS_ROUTE)).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("reports a failed DuMate refresh instead of pretending the catalog changed", async () => {
+    const nodes = setupAccounts();
+    const request = vi.fn(async (url: string) => {
+      if (url === CATALOG_ROUTE) return Response.json({ refreshed: false, models: [] });
+      throw new Error("unexpected route");
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      await byType(nodes, "button").find(n => n.props.children === zh.refresh)!.props.onClick();
+      // 失败通过头部状态行如实显示，不伪装成已刷新。
+      await vi.waitFor(() => {
+        const text = walk(renderAccounts()).flatMap(n => [n.props.children].flat(Infinity).filter(c => typeof c === "string"));
+        expect(text).toContain(zh.refreshCatalogFailed);
+      });
+      expect(request.mock.calls.some(([url]) => url === STATUS_ROUTE)).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("flags an expired session on the account row and offers a re-login action", async () => {
+    H.clearStates(); H.reset();
+    H.states[8] = [{ ...accountsFixture[0], lastError: "session-expired" }];
+    const nodes = walk(DumateModelCard({ t }));
+    const group = byRole(nodes, "group").find(n => n.props["aria-label"] === "Alpha")!;
+    const alerts = byRole(walk(group), "alert").map(n => n.props.children);
+    expect(alerts.join("")).toContain(zh.sessionExpired);
+    const relogin = byType(walk(group), "button").find(n => n.props.children === zh.relogin);
+    expect(relogin).toBeDefined();
+
+    const request = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === LOGIN_ROUTE && init?.method === "POST") return Response.json({ ok: true });
+      if (url === LOGIN_ROUTE) return Response.json({ ok: true, login: { phase: "success", error: null, account: null } });
+      if (url === CATALOG_ROUTE) return Response.json({ models: [] });
+      if (url === STATUS_ROUTE) return Response.json({});
+      throw new Error("unexpected route");
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      await relogin!.props.onClick();
+      expect(request.mock.calls.some(call => call[0] === LOGIN_ROUTE && call[1]?.method === "POST")).toBe(true);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("does not claim a session expiry for other account errors", () => {
+    H.clearStates(); H.reset();
+    H.states[8] = [{ ...accountsFixture[0], lastError: "token-exchange-failed" }];
+    const group = byRole(walk(DumateModelCard({ t })), "group").find(n => n.props["aria-label"] === "Alpha")!;
+    const texts = walk(group).flatMap(n => [n.props.children].flat(Infinity).filter(c => typeof c === "string"));
+    expect(texts).toContain(zh.accountStatusError);
+    expect(texts.join("")).not.toContain(zh.sessionExpired);
+    expect(byType(walk(group), "button").some(n => n.props.children === zh.relogin)).toBe(false);
   });
 
   it("keeps the check-in button independent from the draw button", async () => {
@@ -269,7 +350,7 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it("shows the persisted points snapshot on the account row before any query", () => {
+  it("shows the persisted points snapshot rounded to whole points before any query", () => {
     H.clearStates();
     H.states[8] = [
       { ...accountsFixture[0], points: { balance: 31.5, expiring: { amount: 6, expiresAt: "2026-01-03T00:00:00.000Z" }, updatedAt: 1 } },
@@ -277,7 +358,7 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     ];
     const group = byRole(renderAccounts(), "group").find(n => n.props["aria-label"] === "Alpha")!;
     const text = walk(group).flatMap(n => [n.props.children].flat(Infinity).filter(c => typeof c === "string" || typeof c === "number"));
-    expect(text).toContain(31.5);
+    expect(text).toContain(32);
     expect(text).toContain(zh.pointsExpiring + ": 6 · " + zh.pointsExpires.replace("{time}", "2026-01-03 08:00"));
   });
 
@@ -319,7 +400,101 @@ describe("DumateModelCard cloud account pool tab structure", () => {
       await refresh();
       expect(pointsContent()).toContain(zh.pointsFailed);
       expect(pointsContent()).toContain(5);
-      expect(pointsContent()).toContain(zh.pointsExpiring + ": 2.5 · " + zh.pointsExpires.replace("{time}", "2026-01-03 08:00"));
+      expect(pointsContent()).toContain(zh.pointsExpiring + ": 3 · " + zh.pointsExpires.replace("{time}", "2026-01-03 08:00"));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  /** 依次执行本次渲染注册的 effect：模拟 React 挂载后的副作用。 */
+  async function runEffects() {
+    for (const effect of [...H.effects]) await effect();
+  }
+  const accountText = (nickname: string) => walk(
+    byRole(renderAccounts(), "group").find(n => n.props["aria-label"] === nickname)!,
+  ).flatMap(n => [n.props.children].flat(Infinity).filter(c => typeof c === "string" || typeof c === "number"));
+
+  it("asks the host for fresh points on open and merges the rounded projection back", async () => {
+    H.clearStates(); H.reset();
+    H.states[8] = [{ ...accountsFixture[0], points: { balance: 8, expiring: null, updatedAt: 1 } }];
+    walk(DumateModelCard({ t, openRevision: 1 }));
+    // 宿主在刷新后返回的公开投影；STATUS 也回同一份，避免首次 load 覆盖。
+    const projection = { [ACCOUNTS_FIELD]: [
+      { ...accountsFixture[0], points: { balance: 24.5, expiring: { amount: 6.4, expiresAt: "2026-01-03T00:00:00.000Z" }, updatedAt: 2 } },
+    ] };
+    const request = vi.fn(async (url: string) => {
+      if (url === CONNECT_ROUTE) return Response.json({ ok: true, ...projection });
+      if (url === CATALOG_ROUTE) return Response.json({ models: [] });
+      if (url === STATUS_ROUTE) return Response.json(projection);
+      throw new Error("unexpected route");
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      await runEffects();
+      // 打开设置页即主动重查，而不是只信上一次的落盘快照。
+      expect(request).toHaveBeenCalledWith(CONNECT_ROUTE, expect.objectContaining({
+        method: "POST", headers: expect.objectContaining({ "x-dsh-dumate-write": "1" }),
+        body: JSON.stringify({ refreshPoints: true }),
+      }));
+      await vi.waitFor(() => {
+        expect(accountText("Alpha")).toContain(25);
+        expect(accountText("Alpha")).toContain(zh.pointsExpiring + ": 6 · " + zh.pointsExpires.replace("{time}", "2026-01-03 08:00"));
+      });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("ignores a slow earlier STATUS reply so the fresh on-open value wins", async () => {
+    H.clearStates(); H.reset();
+    H.states[8] = [{ ...accountsFixture[0], points: { balance: 8, expiring: null, updatedAt: 1 } }];
+    // 预置一份未保存的模型草稿：重查响应只带账号投影，绝不能把草稿清空。
+    H.states[1] = {
+      draft: ["big"], saved: [], budgets: {}, savedBudgets: {},
+      autoLevels: { text: "L2", mm: "L0" }, savedAutoLevels: { text: "L0", mm: "L0" }, dirty: true,
+    };
+    H.states[12] = 15;
+    walk(DumateModelCard({ t, openRevision: 1 }));
+    let releaseStale!: () => void;
+    // 首轮 STATUS 是完整的：既有旧账号投影，也带已保存设置（草稿脏，故应被保留）。
+    const staleStatus = new Promise<Response>(resolve => { releaseStale = () => resolve(Response.json({
+      [ACCOUNTS_FIELD]: [{ ...accountsFixture[0], points: { balance: 8, expiring: null, updatedAt: 1 } }],
+      [ENABLED_MODEL_IDS_FIELD]: [], [CONTEXT_BUDGETS_FIELD]: {}, [ACCOUNT_REFRESH_FIELD]: 60,
+    })); });
+    let firstStatus = true;
+    const fresh = { ...accountsFixture[0], points: { balance: 99, expiring: null, updatedAt: 3 } };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      // 目录里仍有草稿选中的模型，故「草稿被清空」只能是重查回执被当成整 STATUS 用了。
+      if (url === CATALOG_ROUTE) return Response.json({ models: [model("big", "Big", 1000000)] });
+      if (url === STATUS_ROUTE) {
+        if (firstStatus) { firstStatus = false; return staleStatus; }
+        return Response.json({ [ACCOUNTS_FIELD]: [fresh] });
+      }
+      if (url === CONNECT_ROUTE) return Response.json({ ok: true, [ACCOUNTS_FIELD]: [fresh] });
+      throw new Error("unexpected route");
+    }));
+    try {
+      await runEffects();
+      // 首次 load 的 STATUS 还没回来，重查结果先落；随后旧响应到达也不得覆盖。
+      await vi.waitFor(() => expect(accountText("Alpha")).toContain(99));
+      releaseStale();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(accountText("Alpha")).toContain(99);
+      // 重查响应只合账号投影：模型草稿与草稿中的刷新频率都不被清空。
+      expect(H.states[1].draft).toEqual(["big"]);
+      expect(byType(renderAccounts(), "select").find(n => n.props?.["aria-label"] === zh.refreshRateLabel)!.props.value).toBe("15");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("keeps the cached points when the on-open refresh fails", async () => {
+    H.clearStates(); H.reset();
+    H.states[8] = [{ ...accountsFixture[0], points: { balance: 8, expiring: null, updatedAt: 1 } }];
+    walk(DumateModelCard({ t, openRevision: 1 }));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === CATALOG_ROUTE) return Response.json({ models: [] });
+      if (url === STATUS_ROUTE) return Response.json({});
+      throw new Error("offline");
+    }));
+    try {
+      await runEffects();
+      expect(accountText("Alpha")).toContain(8);
+      expect(byRole(renderAccounts(), "alert")).toHaveLength(0);
     } finally { vi.unstubAllGlobals(); }
   });
 
@@ -348,6 +523,31 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     expect(refreshSelect).toBeDefined();
     const options = walk(refreshSelect!.props.children).filter((n) => n.type === "option");
     expect(options.map((n) => n.props.value)).toEqual(["0", "15", "30", "60", "300"]);
+  });
+
+  it("names the model source and the time the cloud catalogue was last fetched", () => {
+    H.clearStates(); H.reset();
+    H.states[2] = {
+      provider: "dumate", totalModels: 2, cliModels: 0, discoveredAt: Date.UTC(2026, 11, 12, 2, 20),
+      models: [model("a", "A", 128000), model("b", "B", 128000)], source: "cloud",
+    };
+    const nodes = walk(DumateModelCard({ t }));
+    const row = nodes.find(n => n.props?.["aria-label"] === zh.diagSource)!;
+    const text = [row.props.children].flat(Infinity).filter(c => typeof c === "string" || typeof c === "number").join("");
+    expect(text).toContain(zh.diagSource);
+    expect(text).toContain(zh.diagSourceCloud);
+    // 更新时间按本地时区到分钟；TZ 在 vitest.config.ts 固定为 Asia/Shanghai。
+    expect(text).toContain(zh.diagSourceUpdated.replace("{time}", "2026-12-12 10:20"));
+  });
+
+  it("shows the fallback source without pretending the catalogue came from the cloud", () => {
+    H.clearStates(); H.reset();
+    H.states[2] = { provider: "dumate", totalModels: 1, cliModels: 0, discoveredAt: 0, models: [model("m", "M", 128000)], source: "fallback" };
+    const nodes = walk(DumateModelCard({ t }));
+    const row = nodes.find(n => n.props?.["aria-label"] === zh.diagSource)!;
+    const text = [row.props.children].flat(Infinity).filter(c => typeof c === "string" || typeof c === "number").join("");
+    expect(text).toContain(zh.diagSourceFallback);
+    expect(text).not.toContain(zh.diagSourceCloud);
   });
 
   it("keeps diagnostics read-only (no input/select/button)", () => {
@@ -396,7 +596,7 @@ describe("DumateModelCard cloud account pool tab structure", () => {
     vi.stubGlobal("fetch", request);
     try {
       await addButton.props.onClick();
-      expect(request.mock.calls.some(([url, init]) => url === LOGIN_ROUTE && init?.method === "POST")).toBe(true);
+      expect(request.mock.calls.some(call => call[0] === LOGIN_ROUTE && call[1]?.method === "POST")).toBe(true);
       expect(request.mock.calls.some(([url]) => url === CATALOG_ROUTE)).toBe(true);
     } finally { vi.unstubAllGlobals(); }
   });

@@ -22,12 +22,23 @@ export interface WebUserInfo {
 
 interface AccountRuntime {
   cached: { token: string; expiresAt: number } | null;
-  inflight: Promise<string | undefined> | null;
+  inflight: Promise<TokenExchange> | null;
 }
+
+/**
+ * 换票结果：必须把「登录态失效」与「网络/上游暂时不可用」分开——
+ * 前者要提示用户重新登录，后者只值得重试，混为一谈会让用户白跑一次登录。
+ */
+export type TokenExchange =
+  | { kind: "ok"; token: string }
+  | { kind: "session-expired" }
+  | { kind: "unavailable" };
 
 export interface CloudTokenPool {
   /** 按账号取当前有效 token：命中缓存直接返回，否则带该账号 Cookie 换票；Cookie 失效返回 undefined。 */
   getTokenForAccount(account: CloudAccount): Promise<string | undefined>;
+  /** 同上的细分结果：区分登录态失效与暂时不可用，供账号状态与目录刷新提示使用。 */
+  exchangeToken(account: CloudAccount): Promise<TokenExchange>;
   /** 上游 401 时清掉指定账号的内存缓存，等待下次 getTokenForAccount 重新换票。 */
   invalidate(id: string): void;
   /** 读取账号公开用户信息（uid/nickname）；Cookie 失效返回 undefined，绝不回显原始响应。 */
@@ -89,15 +100,17 @@ export function createCloudTokenPool(fetchImpl: typeof fetch = fetch): CloudToke
     return created;
   };
 
-  const exchange = async (account: CloudAccount, runtime: AccountRuntime): Promise<string | undefined> => {
+  const exchange = async (account: CloudAccount, runtime: AccountRuntime): Promise<TokenExchange> => {
     let last: Response | undefined;
+    // 任一域名明确回 401/403 即视为登录态失效；两个域名都只是不可达/异常才算暂时不可用。
+    let expired = false;
     for (const host of WEB_HOSTS) {
       const response = await fetchWithCookie(fetchImpl, host, TOKEN_PATH, account.cookie);
       if (response === undefined) continue;
       if (!response.ok) {
         last = response;
         await response.body?.cancel().catch(() => {});
-        if (response.status === 401 || response.status === 403) return undefined;
+        if (response.status === 401 || response.status === 403) { expired = true; continue; }
         continue;
       }
       let parsed: { token: string; expiresAt: number } | undefined;
@@ -107,28 +120,32 @@ export function createCloudTokenPool(fetchImpl: typeof fetch = fetch): CloudToke
         parsed = undefined;
       }
       if (parsed !== undefined) {
-        if (runtimes.get(account.id) !== runtime) return undefined;
+        if (runtimes.get(account.id) !== runtime) return { kind: "unavailable" };
         runtime.cached = parsed;
-        return parsed.token;
+        return { kind: "ok", token: parsed.token };
       }
       last = response;
     }
     await last?.body?.cancel().catch(() => {});
-    return undefined;
+    return { kind: expired ? "session-expired" : "unavailable" };
   };
 
   return {
-    async getTokenForAccount(account: CloudAccount): Promise<string | undefined> {
+    async exchangeToken(account: CloudAccount): Promise<TokenExchange> {
       const runtime = runtimeOf(account.id);
       if (runtime.cached !== null && runtime.cached.expiresAt - Date.now() > REFRESH_SKEW_MS) {
-        return runtime.cached.token;
+        return { kind: "ok", token: runtime.cached.token };
       }
       if (runtime.inflight !== null) return runtime.inflight;
       const pending = exchange(account, runtime).finally(() => { runtime.inflight = null; });
       runtime.inflight = pending;
-      const token = await pending;
-      if (token === undefined) runtime.cached = null;
-      return token;
+      const result = await pending;
+      if (result.kind !== "ok") runtime.cached = null;
+      return result;
+    },
+    async getTokenForAccount(account: CloudAccount): Promise<string | undefined> {
+      const result = await this.exchangeToken(account);
+      return result.kind === "ok" ? result.token : undefined;
     },
     invalidate(id: string): void {
       runtimes.delete(id);

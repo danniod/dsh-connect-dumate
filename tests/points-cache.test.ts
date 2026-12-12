@@ -2,7 +2,7 @@
  * 参考了谁：无第三方参考实现
  * 参考了什么：无
  * 改动了什么：覆盖 src/points-cache.ts 的派生缓存读写：损坏文件/条目被丢弃、合法条目保留并限流，
- *             写入为 0600 且不留临时文件；不访问网络。
+ *             写入为 0600 且不留临时文件、旧版本写入的小数余额读取时归一为整数；不访问网络。
  */
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -30,6 +30,16 @@ describe("points cache", () => {
     writeFileSync(path, "{not json");
     expect(readPointsCache(path)).toEqual({});
     expect(readPointsCache(join(dir(), "absent.json"))).toEqual({});
+  });
+
+  it("rounds legacy fractional snapshots written by older versions", () => {
+    const path = join(dir(), "points.json");
+    writeFileSync(path, JSON.stringify({
+      legacy: { balance: 31.5, expiring: { amount: 2.5, expiresAt: "2026-12-08T15:59:59.000Z" }, updatedAt: 5 },
+    }));
+    expect(readPointsCache(path)).toEqual({
+      legacy: { balance: 32, expiring: { amount: 3, expiresAt: "2026-12-08T15:59:59.000Z" }, updatedAt: 5 },
+    });
   });
 
   it("writes atomically with owner-only permissions", () => {

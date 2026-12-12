@@ -1,6 +1,6 @@
 # 设计事实与边界（DESIGN）
 
-> 状态：`0.3.5` 云端账号池单模式 + 积分/签到/抽奖（含积分落盘缓存与流水分 tab 检索）+ 自动模型两通道条目与按通道档位；`0.1.0`–`0.2.5` 的本机桌面端自动同步 / Web 直连 / 独立网关模式均已被 `0.3.0` 删除，仅保留其历史记录与本文件的既有实测证据；积分/签到/抽奖在 `0.3.1` 重新实现（按账号查询余额与流水、opt-in 自动签到、免费抽奖防重复）；`0.3.5` 增加与签到独立的 opt-in 每日自动抽奖调度。签到与抽奖已彻底解耦：两条独立流程、两个独立持久化目录、两条独立路由与独立按钮；自动签到与自动抽奖是两条独立调度、互不调用，均逐账号 opt-in。真实宿主复测仍未完成，如实标注。
+> 状态：`0.3.5` 云端账号池单模式 + 积分/签到/抽奖（含积分落盘缓存与流水分 tab 检索）+ 自动模型两通道条目与按通道档位；`0.1.0`–`0.2.5` 的本机桌面端自动同步 / Web 直连 / 独立网关模式均已被 `0.3.0` 删除，仅保留其历史记录与本文件的既有实测证据；积分/签到/抽奖在 `0.3.1` 重新实现（按账号查询余额与流水、opt-in 自动签到、免费抽奖防重复）；`0.3.5` 增加与签到独立的 opt-in 每日自动抽奖调度；`0.3.6` 把积分余额与即将过期余额四舍五入到整数（落盘快照同口径），并在每次打开设置页时主动向宿主重查最新数据；同时把「刷新目录」改为「从 DuMate 刷新」，点击后由宿主重取云端实时模型目录；模型目录只来自云端网关，删除本机桌面 profile 检测（`src/desktop-catalog.ts`）；换票区分「登录态失效」与「暂时不可用」，失效时账号行提示重新登录并提供一键重登。签到与抽奖已彻底解耦：两条独立流程、两个独立持久化目录、两条独立路由与独立按钮；自动签到与自动抽奖是两条独立调度、互不调用，均逐账号 opt-in。真实宿主复测仍未完成，如实标注。
 
 ## 1. 目标
 
@@ -13,15 +13,15 @@
 - 换票：`GET {host}/api/dumate/app/token/get` 带 Cookie 换模型 token（`{result:{token,expired_at}}`），提前 5 分钟刷新、并发去重、401 清缓存，双域容灾 `www.dumate.cn` / `console.bce.baidu.com`。
 - 用户信息：`GET {host}/api/dumate/user/info` 返回 `{uid,nickname}`（映射 `uid||userId`、`nickname||displayName||name`）。
 - 调度：`scheduleMode = "manual" | "auto"`；手动固定 `activeAccountId`（缺省首个可用），自动从活跃账号起轮询。
-- 目录：读取最近更新的有效桌面 profile 的 `opencode.json → provider.QianfanPersonalQuota.models`，只保留文本输出模型，并按 key/id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，折叠合成条目需要它）；配置缺失时回退 `model-text`。
+- 目录：**唯一来源是云端网关** `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（本机实测 58 条，含 `limit.input/output`、`modalities.input`、`thinking.mode`），用账号池换到的模型 token 鉴权；插件不检测本机 DuMate 桌面应用、不读其 `opencode.json`（`src/desktop-catalog.ts` 已删除）。启动、宿主发现与设置页「从 DuMate 刷新」（POST `CATALOG_ROUTE`）都走同一条拉取路径，来源记为 `cloud`。只保留文本输出模型，并按 id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，折叠合成条目需要它）；取不到时保留上一次目录并回退 `model-text`。
 - 自动模型：桌面目录中的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠为两条合成条目 `dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）。通道在模型层选择，`resolveModel` 只公布该通道真实存在的档位——文本 `L0` / `L1` / `L2`（显示名 Standard / Turbo / Ultra，后两档标注会员），多模态三档在云端目录里逐字段相同，故 `autoLevelsOf("mm")` 只返回 `["L0"]`，条目 `reasoning: false` 且不公布 efforts，宿主因此不渲染推理等级行。档位选择经 `AutoModelChoice` 落在设置字段 `autoLevels`（两通道各记一份，`{text,mm}`），`stream()` 把 `dm-auto-model/{track}` 解析为上游真实 id `dm-auto-model/{track}.{level}`：优先取本轮 `reasoningEffort`（裸档位 id），否则取设置里的该通道档位。UI 侧表 `catalogWithAuto`、`autoGroup: AutoModelTrack | null`（旧 boolean 无法携带通道信息，故改为 track）。
 
 ## 3. 连接内核
 
 - `src/provider.ts`：`LlmAdapter` 子类。`cloudTicket()` 返回 `{accountId,token}` 或 null；无可用账号 → `NOT_CONFIGURED`；只允许当前目录中的模型 ID；请求恒带 `Authorization: Bearer <token>`、`X-Dumate-Client-Type: web`、`X-Dumate-Account-Id: global`；401 → `invalidateAccount(accountId)` + `WEB_TOKEN_INVALID`；SSE 解析与 `ChunkProjector` 保留（思考/输出分离、分片 tool_calls 合并、usage 先于 finish、上游 error 载荷原样透传）。
-- `src/web-session.ts`：`createCloudTokenPool(fetchImpl)` 返回 `{getTokenForAccount,invalidate,readUserInfo,toPublic}`；`REFRESH_SKEW_MS=300000`、`TIMEOUT_MS=15000`、`FALLBACK_TTL_MS=3000000`。
+- `src/web-session.ts`：`createCloudTokenPool(fetchImpl)` 返回 `{getTokenForAccount,exchangeToken,invalidate,readUserInfo,toPublic}`；`REFRESH_SKEW_MS=300000`、`TIMEOUT_MS=15000`、`FALLBACK_TTL_MS=3000000`。`exchangeToken` 把结果分为 `ok` / `session-expired` / `unavailable`：任一域名明确 401/403 才算登录态失效，两个域名都不可达或异常只算暂时不可用（避免让用户白跑一次登录）。失效时宿主把账号标记为 `lastError="session-expired"`，卡片显示「登录状态已失效」并给出「重新登录」按钮；对话请求遇到失效以 `SESSION_EXPIRED` 结束（不再误报 `NOT_CONFIGURED`）。
 - `src/login-service.ts`：`createLoginManager({loginProvider?,onCookie?,onError?,onDone?})` 单飞 `start()`；`createPlaywrightLoginProvider({browserPath?})` 复用系统浏览器（Edge / Chrome / `DUMATE_BROWSER_PATH`），临时 profile，`LOGIN_URL=`login.bce.baidu.com?redirect=console.bce.baidu.com``，1500ms 轮询抓 `BDUSS` + `bce-long-term-sessionid` 双 cookie，`LOGIN_TIMEOUT_MS=900000`；`hasDisplay()` darwin/win32 恒 true，无显示返回 `no-display`。
-- `src/index.ts`：六条回环路由 `CATALOG_ROUTE / POINTS_ROUTE / STATUS_ROUTE / SAVE_ROUTE / CONNECT_ROUTE / LOGIN_ROUTE`；`handleConnect` 分支 `addAccount / removeAccount / setActive / setSchedule / enableAccount`；`loginHandler` POST 启动浏览器登录、GET 轮询状态；`addAccountFromCookie` 校验（normaliseAccountCookie → bdussTail 去重 → MAX_ACCOUNTS=50 → readUserInfo 最多等 5s）；`refreshAccountInfo()` 串行预读 enabled 账号补昵称；`saveHandler` 只校验 `enabledModelIds / contextBudgets / autoLevels / accountRefreshSeconds`。
+- `src/index.ts`：六条回环路由 `CATALOG_ROUTE / POINTS_ROUTE / STATUS_ROUTE / SAVE_ROUTE / CONNECT_ROUTE / LOGIN_ROUTE`；`handleConnect` 分支 `addAccount / removeAccount / setActive / setSchedule / enableAccount / setAutoCheckIn / setAutoDraw / refreshPoints`（`refreshPoints` 按当前账号池并发重取余额与最近到期额后回公开投影）；`loginHandler` POST 启动浏览器登录、GET 轮询状态；`addAccountFromCookie` 校验（normaliseAccountCookie → bdussTail 去重 → MAX_ACCOUNTS=50 → readUserInfo 最多等 5s）；`refreshAccountInfo()` 串行预读 enabled 账号补昵称；`saveHandler` 只校验 `enabledModelIds / contextBudgets / autoLevels / accountRefreshSeconds`。
 - `src/settings-store.ts`：闭合白名单七字段（`enabledModelIds / contextBudgets / autoLevels / accountRefreshSeconds / accounts / scheduleMode / activeAccountId`），原子写 tmp + rename + 读回，mode 0600；`MAX_ACCOUNTS=50`。
 - 护栏：`src/index.ts` 的 `guard()` 保留回环 Host/Origin + `sec-fetch-site` 校验与写头 `x-dsh-dumate-write`；`src/connection.ts` 提供 `LOOPBACK_HOSTS`。
 
@@ -34,6 +34,7 @@
 | 3 | token 换发 | `GET /api/dumate/app/token/get` 带 Cookie 返回 `{result:{token,expired_at}}`，约 1 小时有效；未登录 401 同上 | dumate2api `src/web-pool.js` + Chrome 实测 |
 | 4 | 云端推理网关 | `POST https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions`，头 `Authorization: Bearer <token>` + `X-Dumate-Client-Type: web` + `X-Dumate-Account-Id: global`，流式/非流式皆可 | dumate2api `src/web-pool.js` |
 | 5 | 历史目录 | 用户早先提供的 `/v3/config` 返回 200、28 个模型（16 个 `cli`）；**历史取证**，不是当前目录计数 | 只读探针 + 历史记录 |
+| 7 | 云端实时目录 | `GET https://dumate-svc.baidu.com/gateway/apis/v1/models` 带 `Authorization: Bearer <token>` 返回 200、`{object,data}`、**58 条**；逐条含 `limit{input,output}`、`modalities{input,output,tool_result}`、`thinking{mode,levels?,default_effort?}`，无 name / 倍率字段；按非对话用途过滤后剩 35 条 | 本机实测（当前账号，2026-12-12） |
 | 6 | 本机回环端点 | **待补充实证**——用户说明在「并证实」处被截断；本文不推断补齐 | 探针预留 |
 
 > 脱敏口径：只保留可复核的聚合数字与字段形态；不记录原始 `uin`、昵称、token、请求头值、Cookie 内容。
@@ -67,26 +68,25 @@
 | --- | --- | --- | --- | --- |
 | `src/index.ts` | `corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu）；`dingminhua/dsh-connect-workbuddy`（MIT, LaoDing）；`dsh-connect-doubao`（MIT, Wahwayhale）旁证 | 宿主入口注册/释放链与 `ctx.inject(["webServer"])` 路由装配；回环护栏；adapter handle 发布；逐模型 `contextBudgets` | 云端单模式装配：账号池增删/启停/选号/调度、`cloudTicket` 选号取票、`loginHandler` 启动/轮询浏览器登录、`statusExtras` 公开投影、六条路由（CATALOG / POINTS / STATUS / SAVE / CONNECT / LOGIN）、写头护栏；删除本机自动同步 / rewards / gateway / web token 分支 | 已落地 |
 | `src/provider.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`dumate2api`（MIT）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | `chat/completions` 流式调用；`LlmAdapter` / `StreamChunk` / `FinishReason` 协议 | 云端单模式：`cloudTicket` 取票、恒云端网关与三头、401 单账号失效、思考/输出分离、分片 tool_calls、错误以标准 finish error/aborted 上报并透传上游载荷 | 已落地 |
-| `src/web-session.ts` | `dumate2api`（MIT）`src/web-pool.js` @ db5c434 | token/get 换票协议、提前 5 分钟刷新、并发共享 inflight、401 清缓存、双域容灾、user/info | 只保留按账号取票/用户信息/公开投影；不移植惩罚/冷却/熔断；Cookie 与 token 只在内存与设置文件之间传递，公开响应不回显；超时 15s | 已落地 |
+| `src/web-session.ts` | `dumate2api`（MIT）`src/web-pool.js` @ db5c434 | token/get 换票协议、提前 5 分钟刷新、并发共享 inflight、401 清缓存、双域容灾、user/info | 只保留按账号取票/用户信息/公开投影；不移植惩罚/冷却/熔断；Cookie 与 token 只在内存与设置文件之间传递，公开响应不回显；超时 15s；`exchangeToken` 区分登录态失效与暂时不可用 | 已落地 |
 | `src/login-service.ts` | `dumate2api`（MIT）`src/login-browser.js` @ db5c434 | `LOGIN_URL` 组装、目标域 console.bce.baidu.com、先导航 SETTLE_URLS 再收 Cookie、BDUSS + 会话双 cookie、playwright-core 复用系统浏览器、1500ms 轮询 | 只实现「弹独立浏览器窗口登录 → 自动抓 Cookie → 内存回调」；不移植多平台候选完整探测；Cookie 只进账号池（设置文件 0600），本模块不落盘、不打印、不回显 | 已落地 |
 | `src/settings-store.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing）；`dsh-connect-doubao`（MIT, Wahwayhale）旁证；dumate2api `src/accounts.js` 落盘口径 | 插件自有设置文件原子写与读回；明文 Cookie 落盘 mode 0600、BDUSS 尾 6 位去重 | 七字段闭合白名单（含 `autoLevels / accounts / scheduleMode / activeAccountId`）；`normaliseAccounts` 坏条目跳过、去重、≤50 条；`commit` 原子写 0600 无尾换行；路径可注入 | 已落地 |
 | `src/contract.ts` | 无第三方参考实现 | 无 | 云端契约：`LOGIN_ROUTE` / `POINTS_ROUTE`、`CLOUD_GATEWAY_BASE_URL`、`CLOUD_MODEL`、`CloudAccount` / `CloudLoginState` / `CloudConnectionSnapshot` / `DrawResult` 类型（`consoleCookieVerified` / `autoCheckIn` / `autoDraw` / `lastDraw`）与 83 个文案键（0.3.1 积分签到 21 键） | 已落地 |
-| `src/model-entry.tsx` | 无第三方参考实现 | 模型页插槽 | 设置弹窗与 dialog 懒加载；样式迁至 `src/model-style.ts` | 已落地 |
+| `src/model-entry.tsx` | 无第三方参考实现 | 模型页插槽 | 设置弹窗与 dialog 懒加载；样式迁至 `src/model-style.ts`；每次打开弹窗递增 `openRevision`，卡片据此主动重查积分 | 已落地 |
 | `src/model-style.ts` | 无第三方参考实现 | 无（CSS 变量沿用 DSH 设计系统 `dsw-alias-*`） | 把 `src/model-entry.tsx` 内联样式抽为 `modelStyle` 字符串常量，补齐 tab 分区、账号表格、窄屏容器查询与响应式布局 | 已落地 |
-| `src/desktop-catalog.ts` | 无第三方参考实现 | 无（沿用 `src/catalog.ts` 的 `parsePersonalQuotaModels` 口径） | 只读扫描 qianfan-desktop-app 最新 profile 的 `opencode.json`，按 mtime 取首个有效目录；不读 provider 选项、不刷新凭据、不写盘 | 已落地 |
 | `src/points-api.ts` | `dumate2api`（MIT, dumate2api contributors） | `db5c434` 的 `src/dumate-web.js` 中积分余额/流水/签到接口路径与请求头口径 | 实现余额与近 30 日流水只读查询、逐账号签到；抽奖协议沿用本项目 `32143c2:src/console-upstream.ts` 的 `console.bce.baidu.com` growth-plan/draw，先查剩余次数再抽、写占位防重、北京时间每日一次；Cookie 不回显 | 已落地 |
 | `src/points-service.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 签到与抽奖两条独立流程：`createCheckInFlow` 只做签到（wx 占位防并发、每日一次），`createDrawFlow` 只管抽奖（按 sha256(account.id) 分目录保存逐账号结果、`wx` 占位防并发与重复、过期记录清理）；两者目录互不读写；30 分钟 tick 的每日自动签到逐账号 opt-in 且不触发抽奖 | 已落地 |
-| `src/points-cache.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 积分余额/最近到期积分的派生缓存落盘为设置文件旁的 `.points.json`：逐条校验、坏条目丢弃、写入 0600 且不留临时文件；避免按账号刷新频率反复重写含 Cookie 的设置文件 | 已落地 |
-| `src/model-card.tsx` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | 卡片刷新/勾选/显式保存与表格布局；tab 分区；404/503 退避重试 | 账号 tab = 账号池列表 + 添加账号（走登录流程）+ Cookie 回退 + 调度 radio + 活跃账号下拉；模型/能力/诊断 tab；删除本机/网关/Web 连接表单与 rewards 面板 | 已落地 |
-| `src/locale.ts` | 无第三方参考实现 | 无 | 108 个中英文案键（0.3.1 为 83 键，0.3.3 新增 14 键：积分快照缓存、到期汇总、流水分 tab 与检索分页；0.3.4 新增 6 键 `autoModelTitle / autoHint / autoTrackText / autoTrackMm / autoFixedLevel / autoVip` 及签到抽奖相关键，0.3.5 新增 1 键 `autoDraw`），与 `CardCopy` 一一对应 | 已落地 |
-| `src/catalog.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`dumate2api`（MIT）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | `/v3/config` 模型目录字段 | 保留 `parseUpstreamConfig / toDiscoveredModels / summariseCatalog`；`parseLocalProviderConfig / parseLiveProvider` 为 local 遗留（仅测试引用，运行时不用） | 已落地 |
+| `src/points-cache.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 积分余额/最近到期积分的派生缓存落盘为设置文件旁的 `.points.json`：逐条校验、坏条目丢弃、写入 0600 且不留临时文件，读取时把旧版本的小数条目归一到整数；避免按账号刷新频率反复重写含 Cookie 的设置文件 | 已落地 |
+| `src/model-card.tsx` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | 卡片刷新/勾选/显式保存与表格布局；tab 分区；404/503 退避重试 | 账号 tab = 账号池列表 + 添加账号（走登录流程）+ Cookie 回退 + 调度 radio + 活跃账号下拉；模型/能力/诊断 tab；删除本机/网关/Web 连接表单与 rewards 面板；积分余额与即将过期余额按 `roundPoints` 取整展示，`openRevision` 变化即向 `CONNECT_ROUTE` 发 `refreshPoints` 重查 | 已落地 |
+| `src/locale.ts` | 无第三方参考实现 | 无 | 117 个中英文案键（0.3.1 为 83 键，0.3.3 新增 14 键：积分快照缓存、到期汇总、流水分 tab 与检索分页；0.3.4 新增 6 键 `autoModelTitle / autoHint / autoTrackText / autoTrackMm / autoFixedLevel / autoVip` 及签到抽奖相关键，0.3.5 新增 1 键 `autoDraw`，0.3.6 新增 `refreshCatalogFailed / refreshCatalogNoAccount / refreshCatalogSessionExpired / sessionExpired / relogin / reloginRunning / diagSourceCloud / diagSourceFallback / diagSourceUpdated`），与 `CardCopy` 一一对应 | 已落地 |
+| `src/catalog.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`dumate2api`（MIT）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | 上游模型目录字段 | 保留 `parseUpstreamConfig / toDiscoveredModels / summariseCatalog / autoGroupModels`；目录解析只剩 `parseCloudModels`（云端网关 `GET {gateway}/models` 的 `{object,data:[…]}` 形态）；`parsePersonalQuotaModels / parseLocalProviderConfig / parseLiveProvider` 随本机桌面检测一并删除 | 已落地 |
 | `src/context-budget.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing） | `Math.min` 夹取与逐模型预算字典 | 档位收敛为「≤200K 固定最大值 / >200K 默认 200K 且只能切到模型最大值」，未知返回 null，宽松/严格两档校验 | 已落地 |
 | `src/card-state.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing） | 404/503 解释为「宿主尚无此路由」并指数退避 | 「刷新只重建草稿、saved 永不被刷新改写」的纯状态机 + `classifyRouteReadiness / nextRetryDelay` | 已落地 |
 | `src/connection.ts` | 无第三方参考实现 | 无 | `LOOPBACK_HOSTS` 与 `normaliseLoopbackBaseUrl`；后者仅测试引用，运行时用 `LOOPBACK_HOSTS` 做护栏 | 已落地 |
 | `src/credentials.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | 本机已登录会话的只读取证与诊断脱敏 | GET-only 路径闸门、不刷新/不写盘/不打印值；`uin` / 昵称占位；`desensitiseIdentity / assertReadOnlyPath` 仅测试引用，云端运行时不再 import | 已落地 |
 | `src/native-modality.ts` | 无第三方参考实现 | 无 | 精确 id 核验表，默认空、未登记一律「待核实」；卡片不展示该列但口径保留 | 已落地 |
 | `src/client.ts` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | client 的 locale/slots/settings.models.footer 装配 | 只保留最小装配；`inject = ["slots", "locale"]`；独立 `CORDIS_ROW_ID` | 已落地 |
-| `tests/*.test.ts`（18 个） | 无第三方参考实现 | 无 | 196 个用例：积分快照缓存读写与坏条目丢弃、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（SDK `BlockAssembler` 组装、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、`wx` 占位防重复与每日调度（签到/抽奖各自独立的自动调度）、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 | 已落地 |
+| `tests/*.test.ts`（18 个） | 无第三方参考实现 | 无 | 216 个用例：积分快照缓存读写、坏条目丢弃与旧小数条目归一、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（SDK `BlockAssembler` 组装、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支（含取整与开页主动重查）、`wx` 占位防重复与每日调度（签到/抽奖各自独立的自动调度）、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 | 已落地 |
 | `scripts/probe-*.mjs`（4 个） | `dumate2api`（MIT）间接佐证；`dsh-dumate-connect`（MIT, Corrine Hu） | 上游目录/积分/凭据/回环端点形态 | 只发 GET、不打印凭据、不写盘、输出脱敏 | 已落地 |
 | `tsdown.config.ts` / `vitest.config.ts` | 无第三方参考实现 | 无 | node 入口产出 `lib/index.js` + dts、client 入口 CJS 包装；测试仅收集 `tests/**/*.test.ts` | 已落地 |
 | `cordis.patch.yml` | `dsh-connect-trae`、`dsh-connect-workbuddy`（MIT, LaoDing） | 最小 `insert` 装配形态 | 只声明本项目独立 id / name（`CORDIS_ROW_ID`） | 已落地 |
@@ -100,7 +100,7 @@
 1. **未核实链接**：`dsh-dumate-connect` 与 `corrinehu/dsh-workbuddy-connect` 仓库实测 404，任何文档不得给出猜测 URL。
 2. **截断的实证**：本机回环端点第 4 项结论缺失，标「待补充实证」，不靠推断补齐。
 3. **Cookie 明文落盘**：与 dumate2api 同口径（mode 0600），风险由设置文件权限与宿主 API 回显闸门承担；任何日志/文档/探针输出不得出现原始 Cookie、`uin`、昵称或 token。
-4. **真实宿主复测未完成**：typecheck / 196 单测 / 构建 / pack 清单已通过，但 `0.3.0` 的浏览器登录弹窗、真实换票与真实会话均未在宿主复测；不写宿主目录、不发起真实 chat completion。
+4. **真实宿主复测未完成**：typecheck / 216 单测 / 构建 / pack 清单已通过，但 `0.3.0` 的浏览器登录弹窗、真实换票与真实会话均未在宿主复测；不写宿主目录、不发起真实 chat completion。
 5. **未实现不写成现状**：多模态能力的真实宿主复测、自动续跑、DSML、CLI 一律标「规划中／未实现」；云端账号池、浏览器登录、思考/输出分离与工具调用已实现；多模型目录与按通道档位的自动模型已实现并由离线单测 + 构建覆盖，但 `dm-auto-model/mm` 的图片输入声明仍来自桌面 `modalities`，未在真实宿主复测。
 6. **Apache-2.0 边界**：本项目不复制、不修改 `dsh-codex-connect` 源码；若将来引入，先更新 `THIRD_PARTY_NOTICES.md` §3。
 7. **playwright-core**：内置登录复用系统浏览器；无显示环境返回 `no-display` 。`playwright-core` 为 npm 依赖，其许可证随 npm 包携带。

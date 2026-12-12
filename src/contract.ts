@@ -199,6 +199,11 @@ export interface PointsSnapshot {
   updatedAt: number;
 }
 
+/** 积分展示口径：官方接口会返回小数，余额与即将过期余额一律四舍五入到整数。 */
+export function roundPoints(value: number): number {
+  return Math.round(value);
+}
+
 export interface CloudAccountPublic {
   lastDraw?: DrawResult;
   /** 落盘的积分快照；账号列表优先展示它，实时查询成功后覆盖。 */
@@ -229,13 +234,25 @@ export interface CloudConnectionSnapshot {
   activeAccountId: string | null;
 }
 
+/** 目录来源：云端网关实时目录，或取不到时的 model-text 回退项（插件不再读本机桌面配置）。 */
+export type CatalogSource = "cloud" | "fallback";
+
+/** 云端目录拉取结果：失败时说明原因，会话失效要与网络失败区分开。 */
+export type CloudCatalogResult =
+  | { ok: true }
+  | { ok: false; reason: "no-account" | "session-expired" | "unavailable" };
+
 /** CATALOG_ROUTE / STATUS_ROUTE 的响应形状。 */
 export interface DumateCatalogResponse extends DumateCatalogSnapshot {
   ok?: boolean;
   error?: string | null;
   fromCache?: boolean;
+  /** POST CATALOG_ROUTE 是否真的从云端取到了新目录。 */
+  refreshed?: boolean;
+  /** 刷新失败的原因；null 表示成功或未请求刷新。 */
+  refreshFailure?: "no-account" | "session-expired" | "unavailable" | null;
   connection?: CloudConnectionSnapshot;
-  source?: "desktop-config" | "fallback";
+  source?: CatalogSource;
   accounts?: readonly CloudAccountPublic[];
   login?: CloudLoginState;
 }
@@ -245,6 +262,9 @@ export interface CardCopy {
   title: string;
   subtitle: string;
   refresh: string;
+  refreshCatalogFailed: string;
+  refreshCatalogNoAccount: string;
+  refreshCatalogSessionExpired: string;
   save: string;
   discard: string;
   saved: string;
@@ -284,6 +304,9 @@ export interface CardCopy {
   diagnosticHint: string;
   diagConnection: string;
   diagSource: string;
+  diagSourceCloud: string;
+  diagSourceFallback: string;
+  diagSourceUpdated: string;
   diagModels: string;
   diagEnabled: string;
   diagStatus: string;
@@ -307,6 +330,9 @@ export interface CardCopy {
   accountDisabled: string;
   accountStatusOk: string;
   accountStatusError: string;
+  sessionExpired: string;
+  relogin: string;
+  reloginRunning: string;
   noAccounts: string;
   lastUsed: string;
   columnAccount: string;

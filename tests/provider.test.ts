@@ -68,6 +68,16 @@ describe("DuMate cloud adapter", () => {
     expect(JSON.stringify(chunks)).not.toContain("SECRET_VALUE");
   });
 
+  it("tells the user to sign in again when the session expired, not that no account exists", async () => {
+    const adapter = new DumateAdapter({ cloudTicket: async () => ({ sessionExpired: true }) });
+    const chunks: any[] = [];
+    for await (const chunk of adapter.stream(options())) chunks.push(chunk);
+    const failure = (chunks[0].reason as any).failure;
+    expect(failure.code).toBe("SESSION_EXPIRED");
+    expect(failure.message).toContain("重新登录");
+    expect(failure.message).not.toContain("账号池");
+  });
+
   it("sends the cloud bearer ticket and the dumate2api web headers, never prints them", async () => {
     const fetchImpl = vi.fn(async () => sseResponse([
       'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',

@@ -13,17 +13,16 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   PLUGIN_ID, PLUGIN_NAME, CORDIS_ROW_ID, DUMATE_PROVIDER,
   CATALOG_ROUTE, STATUS_ROUTE, SAVE_ROUTE, CONNECT_ROUTE, DRAW_ROUTE, LOGIN_ROUTE, POINTS_ROUTE,
-  CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL,
+  CLOUD_GATEWAY_BASE_URL, CLOUD_MODEL, type CatalogSource, type CloudCatalogResult,
   ENABLED_MODEL_IDS_FIELD, CONTEXT_BUDGETS_FIELD, ACCOUNT_REFRESH_FIELD,
   ACCOUNT_REFRESH_OPTIONS, DEFAULT_ACCOUNT_REFRESH, ACCOUNTS_FIELD,
   SCHEDULE_MODE_FIELD, ACTIVE_ACCOUNT_ID_FIELD,
-  AUTO_MODEL_FIELD, levelsOf,
+  AUTO_MODEL_FIELD, levelsOf, roundPoints,
   type AutoLevels, type DumateModel, type DumateCatalogSnapshot,
   type CloudAccount, type CloudAccountPublic, type CloudLoginState,
   type CloudConnectionSnapshot, type ScheduleMode, type PointsSnapshot,
 } from "./contract";
-import { readDesktopCatalog } from "./desktop-catalog";
-import { parseUpstreamConfig, summariseCatalog, toDiscoveredModels } from "./catalog";
+import { parseCloudModels, parseUpstreamConfig, summariseCatalog, toDiscoveredModels } from "./catalog";
 import { normaliseContextBudgets, strictContextBudgets } from "./context-budget";
 import { DumateAdapter, type AttachmentImageReader } from "./provider";
 import { LOOPBACK_HOSTS } from "./connection";
@@ -159,7 +158,6 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 export interface ApplyOptions {
   /** 仅供测试与自托管时覆盖默认 ~/.dsh 设置文件路径，避免测试写入真实宿主目录。 */
   settingsFile?: string;
-  desktopRoot?: string;
 }
 
 export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOptions = {}): void {
@@ -216,12 +214,17 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     catch { /* 派生缓存写失败不阻断积分查询或返回。 */ }
   };
 
+  /** 落盘即取整：内存与磁盘同口径，展示层不再二次换算；未知余额不落盘（null 不是 0）。 */
+  const snapshotOf = (summary: PointsSummary): PointsSnapshot | null => summary.balance === null ? null : {
+    balance: roundPoints(summary.balance),
+    expiring: summary.expiring === null ? null : { ...summary.expiring, amount: roundPoints(summary.expiring.amount) },
+    updatedAt: Date.now(),
+  };
+
   const rememberPoints = (id: string, summary: PointsSummary): void => {
-    if (summary.balance === null) return;
-    pointsCache = {
-      ...pointsCache,
-      [id]: { balance: summary.balance, expiring: summary.expiring, updatedAt: Date.now() },
-    };
+    const snapshot = snapshotOf(summary);
+    if (snapshot === null) return;
+    pointsCache = { ...pointsCache, [id]: snapshot };
     persistPointsCache();
   };
 
@@ -247,15 +250,9 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       let next = pointsCache;
       let changed = false;
       for (const update of updates) {
-        if (update === null || update[1].balance === null) continue;
-        next = {
-          ...next,
-          [update[0]]: {
-            balance: update[1].balance,
-            expiring: update[1].expiring,
-            updatedAt: Date.now(),
-          },
-        };
+        const snapshot = update === null ? null : snapshotOf(update[1]);
+        if (update === null || snapshot === null) continue;
+        next = { ...next, [update[0]]: snapshot };
         changed = true;
       }
       if (!changed) return;
@@ -304,8 +301,13 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     cloudTicket: async () => {
       const account = pickAccount();
       if (account === null) return null;
-      const token = await pool.getTokenForAccount(account);
-      if (token === undefined) {
+      const result = await pool.exchangeToken(account);
+      // 登录态失效要用户重新登录，和「暂时不可用/无账号」是两种处置，不能混报成 NOT_CONFIGURED。
+      if (result.kind === "session-expired") {
+        markSessionExpired(account.id);
+        return { sessionExpired: true } as const;
+      }
+      if (result.kind !== "ok") {
         if (!accounts.some((entry) => entry.id === account.id && entry.lastError === "token-exchange-failed")) {
           accounts = accounts.map((entry) => entry.id === account.id
             ? { ...entry, lastError: "token-exchange-failed" }
@@ -314,6 +316,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
         }
         return null;
       }
+      const token = result.token;
       accounts = accounts.map((entry) => entry.id === account.id
         ? { ...entry, lastUsedAt: Date.now(), lastError: null }
         : entry);
@@ -324,16 +327,23 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     },
   });
 
-  const initialCatalog = readDesktopCatalog(options.desktopRoot);
-  let models: readonly DumateModel[] = initialCatalog ?? cloudModels;
+  // 目录只来自云端：启动时先用单模型回退占位，随后由云端拉取（或「从 DuMate 刷新」）替换。
+  let models: readonly DumateModel[] = cloudModels;
   adapter.setCatalog(models);
   let discoveredAt: number | null = Date.now();
   let catalogFromCache = false;
   let catalogError: string | null = null;
   let adapterHandle: AdapterHandle | undefined;
-  let catalogSource: "desktop-config" | "fallback" = initialCatalog ? "desktop-config" : "fallback";
+  let catalogSource: CatalogSource = "fallback";
 
   const configuredState = (): boolean => accounts.some((account) => account.enabled);
+
+  /** 登录态失效：账号级标记，账号列表据此显示「登录已失效」并给出重新登录入口。 */
+  const markSessionExpired = (id: string): void => {
+    if (accounts.some((entry) => entry.id === id && entry.lastError === "session-expired")) return;
+    accounts = accounts.map((entry) => entry.id === id ? { ...entry, lastError: "session-expired" } : entry);
+    persistAccounts();
+  };
 
   const connectionState = (): CloudConnectionSnapshot => ({
     mode: "cloud",
@@ -399,12 +409,66 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     return pending;
   };
 
-  const sync = () => {
-    const next = readDesktopCatalog(options.desktopRoot);
-    models = next ?? cloudModels;
-    catalogSource = next ? "desktop-config" : "fallback";
-    discoveredAt = Date.now();
-    adapter.setCatalog(models);
+  let cloudCatalogInFlight: Promise<CloudCatalogResult> | null = null;
+
+  /**
+   * 目录的唯一来源：用当前调度选中的账号换一次模型 token，读云端网关的 /models 实时目录。
+   * 成功即替换目录并发布 adapters-updated；失败保留现有目录并说明原因（无账号 / 会话失效 / 其它），
+   * 不写盘、不回显凭据。启动时自动跑一次，「从 DuMate 刷新」按钮与宿主发现目录都复用它。
+   */
+  const refreshCloudCatalog = (): Promise<CloudCatalogResult> => {
+    if (cloudCatalogInFlight !== null) return cloudCatalogInFlight;
+    const pending = (async (): Promise<CloudCatalogResult> => {
+      const account = pickAccount();
+      if (account === null) return { ok: false, reason: "no-account" };
+      try {
+        const ticket = await pool.exchangeToken(account);
+        if (ticket.kind !== "ok") {
+          if (ticket.kind === "session-expired") markSessionExpired(account.id);
+          return { ok: false, reason: ticket.kind === "session-expired" ? "session-expired" : "unavailable" };
+        }
+        const response = await fetch(CLOUD_GATEWAY_BASE_URL + "/models", {
+          method: "GET",
+          redirect: "error",
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000),
+          headers: {
+            authorization: "Bearer " + ticket.token,
+            accept: "application/json",
+            "x-dumate-client-type": "web",
+            "x-dumate-account-id": "global",
+          },
+        });
+        if (!response.ok) {
+          // 网关 401 = 刚换到的 token 不被接受，等价于登录态失效。
+          if (response.status === 401) {
+            pool.invalidate(account.id);
+            markSessionExpired(account.id);
+            return { ok: false, reason: "session-expired" };
+          }
+          return { ok: false, reason: "unavailable" };
+        }
+        const next = parseCloudModels(await response.json());
+        if (next === undefined || next.length === 0) return { ok: false, reason: "unavailable" };
+        models = next;
+        catalogSource = "cloud";
+        catalogError = null;
+        discoveredAt = Date.now();
+        adapter.setCatalog(models);
+        publishCatalog();
+        return { ok: true };
+      } catch {
+        return { ok: false, reason: "unavailable" };
+      }
+    })().finally(() => { cloudCatalogInFlight = null; });
+    cloudCatalogInFlight = pending;
+    return pending;
+  };
+
+  /** 宿主发现目录：不读本机配置；云端目录尚未取到时触发一次拉取（失败即用回退项）。 */
+  const syncCatalog = async (): Promise<void> => {
+    if (catalogSource === "cloud") return;
+    await refreshCloudCatalog();
   };
 
   let directoryRelease: (() => void) | undefined;
@@ -425,7 +489,7 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
     }, "dsh-connect-dumate: dispose");
     discoveryRelease = ctx.llm.registerModelDiscovery(settingsNs, async (request) => {
       if (request.provider !== undefined && request.provider !== DUMATE_PROVIDER) return [];
-      sync();
+      await syncCatalog();
       return toDiscoveredModels(models, enabledIds, contextBudgets);
     });
   } catch (error) {
@@ -453,12 +517,17 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       json(res, 405, { error: "method not allowed" });
       return;
     }
-    if (!guard(req, res, false)) return;
-    sync();
+    // POST = 「从 DuMate 刷新」，强制重取云端目录；GET 只在尚未取到云端目录时补拉一次。
+    const write = req.method === "POST";
+    if (!guard(req, res, write)) return;
+    const result: CloudCatalogResult = write ? await refreshCloudCatalog() : { ok: true };
+    if (!write) await syncCatalog();
     json(res, 200, {
       ok: catalogError === null,
       error: catalogError,
       fromCache: catalogFromCache,
+      refreshed: write && result.ok,
+      refreshFailure: write && !result.ok ? result.reason : null,
       ...snapshot(),
       ...statusExtras(),
     });
@@ -755,6 +824,13 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       return;
     }
 
+    // 打开设置页时的主动重查：只读上游、不写账号池，因此不占连接互斥。
+    if (fields["refreshPoints"] === true) {
+      await refreshPoints();
+      json(res, 200, { ok: true, ...statusExtras() });
+      return;
+    }
+
     if (connectInFlight) {
       json(res, 409, { ok: false, error: "connection update in progress" });
       return;
@@ -890,6 +966,9 @@ export function apply(ctx: HostContext, config: unknown = {}, options: ApplyOpti
       pointsTimer = null;
     };
   }, "dsh-connect-dumate: points refresh");
+
+  // 启动即取一次云端目录：插件不再检测本机 DuMate 桌面应用，取不到就先展示 model-text 回退项。
+  if (accounts.some((account) => account.enabled)) void refreshCloudCatalog();
 
   // 自动签到与自动抽奖各自独立调度，互不调用、互不依赖。
   ctx.effect(() => startDailyCheckIn(() => accounts, checkInFlow.run), "dsh-connect-dumate: daily check-in");

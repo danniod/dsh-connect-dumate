@@ -130,7 +130,7 @@ describe("points routes", () => {
   it("guards reads, rejects missing/unknown/ambiguous ids and refreshes every valid GET", async () => {
     writeStoredSettings({ accounts: [fixture] }, settingsFile);
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const get = async (url: string, headers = {}, method = "GET") => {
       const res = response();
       await h.routes.get(POINTS_ROUTE)!({ ...request(method, headers), url }, res);
@@ -157,21 +157,25 @@ describe("points routes", () => {
     const expiring = { amount: 12.5, expiresAt: "2026-12-08T15:59:59.000Z" };
     vi.mocked(readPoints).mockResolvedValueOnce({ balance: 42.5, expiring, records: [], total: 0 });
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const res = response();
     await h.routes.get(POINTS_ROUTE)!({ ...request("GET"), url: POINTS_ROUTE + "?accountId=fixture" }, res);
     expect(res.statusCode).toBe(200);
     const cachePath = settingsFile + ".points.json";
+    // 落盘即取整：42.5 → 43、12.5 → 13，磁盘与展示同口径。
     expect(JSON.parse(readFileSync(cachePath, "utf8"))).toEqual({
-      fixture: { balance: 42.5, expiring, updatedAt: expect.any(Number) },
+      fixture: { balance: 43, expiring: { amount: 13, expiresAt: expiring.expiresAt }, updatedAt: expect.any(Number) },
     });
     h.effects.forEach(release => release());
 
     const restarted = harness();
-    apply(restarted.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(restarted.ctx, {}, { settingsFile });
     const status = response();
     await restarted.routes.get(STATUS_ROUTE)!(request("GET"), status);
-    expect(status.json()[ACCOUNTS_FIELD][0].points).toEqual({ balance: 42.5, expiring, updatedAt: expect.any(Number) });
+    // 读回落盘快照时归一到整数展示口径：42.5 → 43、12.5 → 13。
+    expect(status.json()[ACCOUNTS_FIELD][0].points).toEqual({
+      balance: 43, expiring: { amount: 13, expiresAt: expiring.expiresAt }, updatedAt: expect.any(Number),
+    });
     restarted.effects.forEach(release => release());
   });
 
@@ -181,7 +185,7 @@ describe("points routes", () => {
     try {
       writeStoredSettings({ accounts: [fixture], accountRefreshSeconds: 15 }, settingsFile);
       vi.mocked(readPointsSummary).mockResolvedValue({ balance: 77, expiring: null });
-      apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+      apply(h.ctx, {}, { settingsFile });
       expect(readPointsSummary).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(15_000);
       expect(readPointsSummary).toHaveBeenCalledWith(expect.objectContaining({ id: "fixture" }));
@@ -198,7 +202,7 @@ describe("points routes", () => {
     const h = harness();
     try {
       writeStoredSettings({ accounts: [fixture], accountRefreshSeconds: 0 }, settingsFile);
-      apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+      apply(h.ctx, {}, { settingsFile });
       await vi.advanceTimersByTimeAsync(300_000);
       expect(readPointsSummary).not.toHaveBeenCalled();
     } finally {
@@ -207,10 +211,41 @@ describe("points routes", () => {
     }
   });
 
+  it("refreshes every enabled account on demand when the settings page opens", async () => {
+    const write = { "x-dsh-dumate-write": "1" };
+    writeStoredSettings({ accounts: [fixture, { ...fixture, id: "off", enabled: false }] }, settingsFile);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile });
+    const refresh = async (headers: Record<string, string> = write) => {
+      const res = response();
+      await h.routes.get(CONNECT_ROUTE)!(request("POST", headers, { refreshPoints: true }), res);
+      return res;
+    };
+    try {
+      // 与其它写操作同口径：缺专用头一律拒绝，且不触达上游。
+      expect((await refresh({})).statusCode).toBe(403);
+      expect(readPointsSummary).not.toHaveBeenCalled();
+      vi.mocked(readPointsSummary).mockResolvedValue({ balance: 77.5, expiring: null });
+      const res = await refresh();
+      expect(res.statusCode).toBe(200);
+      // 只刷新启用的账号；返回的公开投影已带上新值（取整到 78）。
+      expect(readPointsSummary).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "fixture" }));
+      expect(res.json().accounts.find((account: any) => account.id === "fixture").points)
+        .toMatchObject({ balance: 78, expiring: null });
+      expect(res.body).not.toContain(cookieText);
+      // 上游失败时保留上一次的落盘快照，响应仍是 200。
+      vi.mocked(readPointsSummary).mockRejectedValue(new Error("offline"));
+      const stale = await refresh();
+      expect(stale.statusCode).toBe(200);
+      expect(stale.json().accounts.find((account: any) => account.id === "fixture").points)
+        .toMatchObject({ balance: 78 });
+    } finally { h.effects.forEach(release => release()); }
+  });
+
   it("checks in the selected account without opting into automatic check-in", async () => {
     writeStoredSettings({ accounts: [fixture] }, settingsFile);
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const submit = async (id: string, headers = {}) => {
       const res = response();
       await h.routes.get(CONNECT_ROUTE)!(request("POST", headers, { checkInNow: true, id }), res);
@@ -233,7 +268,7 @@ describe("points routes", () => {
   it("persists per-account autoDraw opt-in across restart and keeps it independent from autoCheckIn", async () => {
     writeStoredSettings({ accounts: [fixture] }, settingsFile);
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const set = async (id: string, enabled: unknown, headers = {}) => {
       const res = response();
       await h.routes.get(CONNECT_ROUTE)!(request("POST", headers, { setAutoDraw: true, id, enabled }), res);
@@ -250,7 +285,7 @@ describe("points routes", () => {
       try {
         h.effects.forEach(release => release());
         restarted = harness();
-        apply(restarted.ctx, {}, { settingsFile, desktopRoot: tempDir });
+        apply(restarted.ctx, {}, { settingsFile });
         const res = response();
         await restarted.routes.get(CONNECT_ROUTE)!(request("POST", write, { setAutoDraw: true, id: "fixture", enabled: false }), res);
         expect(res.statusCode).toBe(200);
@@ -271,7 +306,7 @@ describe("points routes", () => {
     });
     const setup = () => {
       const h = harness();
-      apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+      apply(h.ctx, {}, { settingsFile });
       return h;
     };
     let h = setup();
@@ -316,7 +351,7 @@ describe("points routes", () => {
   it("accepts console provenance only from browser login and preserves the draw for re-login", async () => {
     writeStoredSettings({}, settingsFile);
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const post = async (route: string, body: unknown) => {
       const res = response();
       await h.routes.get(route)!(request("POST", write, body), res);
@@ -342,7 +377,7 @@ describe("points routes", () => {
   it("requires a guarded boolean setting, persists opt-in across restart, and supports opt-out", async () => {
     writeStoredSettings({ accounts: [fixture] }, settingsFile);
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const set = async (id: string, enabled: unknown, headers = {}) => {
       const res = response();
       await h.routes.get(CONNECT_ROUTE)!(request("POST", headers, { setAutoCheckIn: true, id, enabled }), res);
@@ -355,7 +390,7 @@ describe("points routes", () => {
     expect(readStoredSettings(settingsFile).accounts?.[0].autoCheckIn).toBe(true);
     h.effects.forEach(release => release());
     const restarted = harness();
-    apply(restarted.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(restarted.ctx, {}, { settingsFile });
     expect(checkIn).toHaveBeenCalledWith(expect.objectContaining({ id: "fixture" }));
     const res = response();
     await restarted.routes.get(CONNECT_ROUTE)!(request("POST", write, { setAutoCheckIn: true, id: "fixture", enabled: false }), res);
@@ -369,7 +404,7 @@ describe("cloud account pool transport", () => {
   it("adds an account by cookie, exchanges a token and streams through the fixed cloud origin", async () => {
     const h = harness();
     writeStoredSettings({}, settingsFile);
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const headers = { "x-dsh-dumate-write": "1" };
     const res = response();
     await h.routes.get(CONNECT_ROUTE)!(request("POST", headers, { addAccount: true, cookie: cookieText }), res);
@@ -403,7 +438,7 @@ describe("cloud account pool transport", () => {
   it("does not report a saved account when the first write fails", async () => {
     const h = harness();
     writeFileSync(settingsFile, "not a directory");
-    apply(h.ctx, {}, { settingsFile: join(settingsFile, "child.json"), desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile: join(settingsFile, "child.json") });
     const res = response();
     await h.routes.get(CONNECT_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }, { addAccount: true, cookie: cookieText }), res);
     expect(res.statusCode).toBe(500);
@@ -414,7 +449,7 @@ describe("cloud account pool transport", () => {
 
   it("creates the missing settings file without echoing credentials and restores the account after restart", async () => {
     const h1 = harness();
-    apply(h1.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h1.ctx, {}, { settingsFile });
     const res1 = response();
     await h1.routes.get(CONNECT_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }, { addAccount: true, cookie: cookieText }), res1);
     expect(res1.statusCode).toBe(200);
@@ -425,7 +460,7 @@ describe("cloud account pool transport", () => {
     expect(readFileSync(settingsFile, "utf8")).toContain("BDUSS=fixture-bduss");
 
     const h2 = harness();
-    apply(h2.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h2.ctx, {}, { settingsFile });
     const status2 = response();
     await h2.routes.get(STATUS_ROUTE)!(request("GET"), status2);
     expect(status2.json()[ACCOUNTS_FIELD]).toHaveLength(1);
@@ -435,7 +470,7 @@ describe("cloud account pool transport", () => {
   it("rejects a cookie without BDUSS and does not persist it", async () => {
     const h = harness();
     writeStoredSettings({}, settingsFile);
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const res = response();
     await h.routes.get(CONNECT_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }, { addAccount: true, cookie: "STOKEN=abc" }), res);
     expect(res.statusCode).toBe(400);
@@ -451,7 +486,7 @@ describe("cloud account pool transport", () => {
       ],
       [ACTIVE_ACCOUNT_ID_FIELD]: "a",
     }, settingsFile);
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const write = { "x-dsh-dumate-write": "1" };
 
     const remove = response();
@@ -477,7 +512,7 @@ describe("cloud account pool transport", () => {
   it("sets the schedule mode and validates its closed set", async () => {
     const h = harness();
     writeStoredSettings({}, settingsFile);
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const bad = response();
     await h.routes.get(CONNECT_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }, { setSchedule: true, [SCHEDULE_MODE_FIELD]: "random" }), bad);
     expect(bad.statusCode).toBe(400);
@@ -492,7 +527,7 @@ describe("cloud account pool transport", () => {
   it("serves the login route as idle GET and requires a write header for POST", async () => {
     const h = harness();
     writeStoredSettings({}, settingsFile);
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const get = response();
     await h.routes.get(LOGIN_ROUTE)!(request("GET"), get);
     expect(get.json()).toEqual({ ok: true, login: { phase: "idle", error: null, account: null } });
@@ -517,14 +552,14 @@ describe("host entry", () => {
     expect(CORDIS_ROW_ID).toBe(PLUGIN_ID);
     expect(CORDIS_ROW_ID).toBe("dsh-connect-dumate");
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     expect(h.ctx.fiber.entry.options.id).not.toBe(CORDIS_ROW_ID);
     expect(h.namespaces).toEqual([CORDIS_ROW_ID, CORDIS_ROW_ID]);
   });
 
   it("registers adapter/provider/discovery plus plugin routes, and releases them on dispose", () => {
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     expect([...h.routes.keys()].sort()).toEqual([CATALOG_ROUTE, CONNECT_ROUTE, DRAW_ROUTE, LOGIN_ROUTE, POINTS_ROUTE, SAVE_ROUTE, STATUS_ROUTE].sort());
     for (const release of h.effects) release();
     expect(h.releases).toContain("adapter");
@@ -535,43 +570,180 @@ describe("host entry", () => {
     }
   });
 
-  it("refreshes the personal quota catalogue without importing provider options", async () => {
+  it("never inspects the local DuMate desktop profile", async () => {
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    // 本机若存在桌面 profile，插件也必须完全忽略它：目录只来自云端。
     const dir = join(tempDir, "profile", "config", "opencode");
     mkdirSync(dir, { recursive: true });
     const model = { modalities: { output: ["text"] }, limit: { output: 1024 } };
     writeFileSync(join(dir, "opencode.json"), JSON.stringify({ provider: {
-      Other: { models: { unrelated: model } }, QianfanPersonalQuota: { options: { apiKey: "PRIVATE_FIXTURE" }, models: { custom: model } },
+      QianfanPersonalQuota: { options: { apiKey: "PRIVATE_FIXTURE" }, models: { custom: model } },
     } }));
-    const res = response();
-    await h.routes.get(CATALOG_ROUTE)!(request("GET"), res);
-    expect(res.json()).toMatchObject({ source: "desktop-config", models: [{ id: "custom" }] });
-    expect(res.body).not.toContain("PRIVATE_FIXTURE");
+    process.env.HOME = tempDir;
+    try {
+      apply(h.ctx, {}, { settingsFile });
+      const res = response();
+      await h.routes.get(CATALOG_ROUTE)!(request("GET"), res);
+      expect(res.json()).toMatchObject({ source: "fallback", models: [{ id: CLOUD_MODEL }] });
+      expect(res.body).not.toContain("custom");
+      expect(res.body).not.toContain("PRIVATE_FIXTURE");
+    } finally { delete process.env.HOME; }
+  });
+
+  it("refreshes the catalogue from the DuMate gateway only on a guarded POST", async () => {
+    const account = { consoleCookieVerified: true as const, id: "fixture", enabled: true, cookie: cookieText, createdAt: 1, lastUsedAt: null };
+    writeStoredSettings({ [ACCOUNTS_FIELD]: [account], [ACTIVE_ACCOUNT_ID_FIELD]: "fixture" }, settingsFile);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile });
+    const post = async (headers: Record<string, string>) => {
+      const res = response();
+      await h.routes.get(CATALOG_ROUTE)!(request("POST", headers), res);
+      return res;
+    };
+    try {
+      // 启动时的昵称预读会发 user/info；这里只关心有没有去取模型目录。
+      const gatewayCalls = () => fetchImpl.mock.calls.filter(([url]) => String(url).includes("/gateway/apis/"));
+      // 与其它写操作同口径：缺专用头拒绝，且不发起目录刷新。
+      expect((await post({})).statusCode).toBe(403);
+      expect(gatewayCalls()).toHaveLength(0);
+      // 启动时已尝试过一次云端拉取（无账号 → no-account），GET 不再重复请求。
+      expect(gatewayCalls()).toHaveLength(0);
+      const read = response();
+      await h.routes.get(CATALOG_ROUTE)!(request("GET"), read);
+      expect(read.json().refreshed).toBe(false);
+      expect(read.json().source).toBe("fallback");
+
+      fetchImpl.mockImplementation(async (url: string) => {
+        if (String(url).endsWith("/api/dumate/app/token/get")) {
+          return { ok: true, status: 200, json: async () => ({ result: { token: "cloud-token", expired_at: Date.now() + 3600_000 } }) } as unknown as Response;
+        }
+        return { ok: true, status: 200, json: async () => ({ object: "list", data: [
+          { id: "glm-5", object: "model", limit: { input: 1000000, output: 128000 }, modalities: { input: ["text"], output: ["text"] } },
+          { id: "qwen3-embedding-4b", object: "model", limit: { input: 8000, output: 8000 }, modalities: { input: ["text"], output: ["text"] } },
+        ] }) } as unknown as Response;
+      });
+      const refreshed = await post({ "x-dsh-dumate-write": "1" });
+      expect(refreshed.statusCode).toBe(200);
+      expect(refreshed.json()).toMatchObject({ refreshed: true, source: "cloud", totalModels: 1, models: [{ id: "glm-5" }] });
+      // 上游目录里的非对话条目按用途过滤掉，且凭据不回显。
+      expect(refreshed.body).not.toContain("qwen3-embedding");
+      expect(refreshed.body).not.toContain(cookieText);
+      const gatewayCall = fetchImpl.mock.calls.find(([url]) => String(url).endsWith("/gateway/apis/v1/models"));
+      expect(gatewayCall).toBeDefined();
+      expect(new Headers(gatewayCall![1]!.headers).get("authorization")).toBe("Bearer cloud-token");
+      // 新目录进入适配器，并发布 adapters-updated。
+      expect(await h.getAdapter().listModels(DUMATE_PROVIDER)).toEqual([]);
+      expect(h.replaceCalls).toEqual([[DUMATE_PROVIDER]]);
+      // 刷新结果必须留得住：随后的发现与 GET 不得把它覆盖回本机目录。
+      await h.getDiscover()!({});
+      const after = response();
+      await h.routes.get(CATALOG_ROUTE)!(request("GET"), after);
+      expect(after.json()).toMatchObject({ source: "cloud", models: [{ id: "glm-5" }] });
+    } finally { h.effects.forEach(release => release()); }
+  });
+
+  it("marks the account and reports the reason when the session has expired", async () => {
+    const account = { consoleCookieVerified: true as const, id: "fixture", enabled: true, cookie: cookieText, createdAt: 1, lastUsedAt: null };
+    writeStoredSettings({ [ACCOUNTS_FIELD]: [account], [ACTIVE_ACCOUNT_ID_FIELD]: "fixture" }, settingsFile);
+    // 换票两个域名都回 401 = 登录态失效。
+    fetchImpl.mockImplementation(async () => ({ ok: false, status: 401, json: async () => ({}) }) as unknown as Response);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile });
+    try {
+      const res = response();
+      await h.routes.get(CATALOG_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }), res);
+      expect(res.json()).toMatchObject({ refreshed: false, refreshFailure: "session-expired", source: "fallback" });
+      // 账号公开投影带上失效标记，卡片据此提示重新登录。
+      const status = response();
+      await h.routes.get(STATUS_ROUTE)!(request("GET"), status);
+      expect(status.json()[ACCOUNTS_FIELD][0].lastError).toBe("session-expired");
+      expect(readStoredSettings(settingsFile).accounts?.[0].lastError).toBe("session-expired");
+      // 重新登录成功后标记被清掉。
+      vi.mocked(createLoginManager).mockReturnValueOnce({ start: async () => cookieText, cancel: vi.fn() });
+      const login = response();
+      await h.routes.get(LOGIN_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }, { login: true }), login);
+      await vi.waitFor(() => expect(readStoredSettings(settingsFile).accounts?.[0].lastError).toBeNull());
+    } finally { h.effects.forEach(release => release()); }
+  });
+
+  it("surfaces session expiry through a chat request instead of blaming a missing account", async () => {
+    const account = { consoleCookieVerified: true as const, id: "fixture", enabled: true, cookie: cookieText, createdAt: 1, lastUsedAt: null };
+    writeStoredSettings({ [ACCOUNTS_FIELD]: [account], [ACTIVE_ACCOUNT_ID_FIELD]: "fixture" }, settingsFile);
+    fetchImpl.mockImplementation(async () => ({ ok: false, status: 401, json: async () => ({}) }) as unknown as Response);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile });
+    try {
+      const chunks: any[] = [];
+      for await (const chunk of h.getAdapter().stream({
+        model: CLOUD_MODEL, messages: [{ role: "user", content: "hi" }],
+      } as never)) chunks.push(chunk);
+      const failure = (chunks.at(-1).reason as any).failure;
+      expect(failure.code).toBe("SESSION_EXPIRED");
+      // 同时把账号标记为失效，设置页据此显示「重新登录」。
+      const status = response();
+      await h.routes.get(STATUS_ROUTE)!(request("GET"), status);
+      expect(status.json()[ACCOUNTS_FIELD][0].lastError).toBe("session-expired");
+    } finally { h.effects.forEach(release => release()); }
+  });
+
+  it("distinguishes a missing account from an upstream failure when refreshing", async () => {
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile });
+    try {
+      const res = response();
+      await h.routes.get(CATALOG_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }), res);
+      expect(res.json()).toMatchObject({ refreshed: false, refreshFailure: "no-account" });
+    } finally { h.effects.forEach(release => release()); }
+  });
+
+  it("keeps the previous catalogue when the DuMate refresh fails", async () => {
+    const account = { consoleCookieVerified: true as const, id: "fixture", enabled: true, cookie: cookieText, createdAt: 1, lastUsedAt: null };
+    writeStoredSettings({ [ACCOUNTS_FIELD]: [account], [ACTIVE_ACCOUNT_ID_FIELD]: "fixture" }, settingsFile);
+    const h = harness();
+    apply(h.ctx, {}, { settingsFile });
+    fetchImpl.mockImplementation(async () => ({ ok: false, status: 502, json: async () => ({}) }) as unknown as Response);
+    try {
+      const res = response();
+      await h.routes.get(CATALOG_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }), res);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toMatchObject({ refreshed: false, source: "fallback", models: [{ id: CLOUD_MODEL }] });
+      expect(res.body).not.toContain(cookieText);
+    } finally { h.effects.forEach(release => release()); }
   });
 
   it("updates picker and discovery without filtering the settings catalogue", async () => {
-    const dir = join(tempDir, "profile", "config", "opencode");
-    mkdirSync(dir, { recursive: true });
-    const model = { modalities: { output: ["text"] }, limit: { output: 1024 } };
-    writeFileSync(join(dir, "opencode.json"), JSON.stringify({ provider: {
-      QianfanPersonalQuota: { models: { a: model, b: model } },
-    } }));
+    const account = { consoleCookieVerified: true as const, id: "fixture", enabled: true, cookie: cookieText, createdAt: 1, lastUsedAt: null };
+    writeStoredSettings({ [ACCOUNTS_FIELD]: [account], [ACTIVE_ACCOUNT_ID_FIELD]: "fixture" }, settingsFile);
+    // 目录来自云端网关：两条对话模型 + 一条非对话条目（应被过滤）。
+    const cloudEntry = (id: string) => ({ id, object: "model", limit: { input: 1000000, output: 128000 }, modalities: { input: ["text"], output: ["text"] } });
+    fetchImpl.mockImplementation(async (url: string) => {
+      if (String(url).endsWith("/api/dumate/app/token/get")) {
+        return { ok: true, status: 200, json: async () => ({ result: { token: "cloud-token", expired_at: Date.now() + 3600_000 } }) } as unknown as Response;
+      }
+      if (String(url).endsWith("/user/info")) {
+        return { ok: true, status: 200, json: async () => ({ result: { uid: "1", nickname: "云端用户" } }) } as unknown as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({ object: "list", data: [cloudEntry("a"), cloudEntry("b"), cloudEntry("qwen3-embedding-4b")] }) } as unknown as Response;
+    });
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
-    expect(await h.getAdapter().listModels(DUMATE_PROVIDER)).toEqual([]);
+    apply(h.ctx, {}, { settingsFile });
+    // 目录只来自云端：宿主发现时按需拉取，因此先等一次发现再断言适配器视图。
     expect(await h.getDiscover()!({})).toEqual([]);
+    expect(await h.getAdapter().listModels(DUMATE_PROVIDER)).toEqual([]);
     for (const ids of [["b"], []]) {
       const saved = response();
       await h.routes.get(SAVE_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }, { enabledModelIds: ids }), saved);
       expect(saved.statusCode).toBe(200);
       const restarted = harness();
-      apply(restarted.ctx, { enabledModelIds: ["a"] }, { settingsFile, desktopRoot: tempDir });
+      apply(restarted.ctx, { enabledModelIds: ["a"] }, { settingsFile });
+      expect(await restarted.getDiscover()!({})).toMatchObject(ids.map(id => ({ id })));
       expect(await restarted.getAdapter().listModels(DUMATE_PROVIDER)).toMatchObject(ids.map(id => ({ id })));
       expect(await h.getDiscover()!({})).toMatchObject(ids.map(id => ({ id })));
       expect(await h.getAdapter().listModels(DUMATE_PROVIDER)).toMatchObject(ids.map(id => ({ id })));
     }
-    expect(h.replaceCalls).toEqual([[DUMATE_PROVIDER], [DUMATE_PROVIDER]]);
+    // 每次真正取到云端目录都会发布一次 adapters-updated（首次拉取 + 每轮发现后的刷新）。
+    expect(h.replaceCalls.length).toBeGreaterThanOrEqual(2);
+    expect(h.replaceCalls.every(call => call.length === 1 && call[0] === DUMATE_PROVIDER)).toBe(true);
     const catalog = response();
     await h.routes.get(CATALOG_ROUTE)!(request("GET"), catalog);
     expect(catalog.json().models).toMatchObject([{ id: "a" }, { id: "b" }]);
@@ -580,7 +752,7 @@ describe("host entry", () => {
   it("serves a cloud catalog without any local discovery and hides credentials", async () => {
     const h = harness();
     writeStoredSettings({ [ACCOUNTS_FIELD]: [{ id: "a", cookie: cookieText, enabled: true, createdAt: 1, lastUsedAt: null, lastError: null }] }, settingsFile);
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const catalog = response();
     await h.routes.get(CATALOG_ROUTE)!(request("GET"), catalog);
     expect(catalog.json()).toMatchObject({
@@ -599,7 +771,7 @@ describe("host entry", () => {
       [ACCOUNTS_FIELD]: [{ id: "a", cookie: cookieText, enabled: true, uid: "100", nickname: "云端用户", createdAt: 1, lastUsedAt: null, lastError: null }],
       [ACTIVE_ACCOUNT_ID_FIELD]: "a",
     }, settingsFile);
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const status = response();
     await h.routes.get(STATUS_ROUTE)!(request("GET"), status);
     const body = status.json();
@@ -613,7 +785,7 @@ describe("host entry", () => {
 
   it("save requires the write header, rejects invalid fields, persists and reads back", async () => {
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const save = h.routes.get(SAVE_ROUTE)!;
 
     const denied = response();
@@ -646,7 +818,7 @@ describe("host entry", () => {
 
   it("saves a per-model budget and exposes it through discovery", async () => {
     const h = harness();
-    apply(h.ctx, {}, { settingsFile, desktopRoot: tempDir });
+    apply(h.ctx, {}, { settingsFile });
     const accepted = response();
     await h.routes.get(SAVE_ROUTE)!(request("POST", { "x-dsh-dumate-write": "1" }, {
       [ENABLED_MODEL_IDS_FIELD]: ["ernie-pro"],

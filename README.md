@@ -10,14 +10,16 @@
 - **凭据存储**：Cookie 明文写入 `~/.dsh/dsh-connect-dumate.settings.json`（mode 0600），与 dumate2api 的 `data/web-accounts.json` 同口径；任何公开响应、日志、状态页一律不回显 Cookie 值，UI 只显示账号昵称。
 - **token 管理**：每个账号按需向 `www.dumate.cn/api/dumate/app/token/get` 换发模型 token（提前 5 分钟刷新、并发去重、401 清缓存），双域容灾（`www.dumate.cn` 与 `console.bce.baidu.com`）。
 - **调度模式**：设置页配置「手动选号 / 自动轮询」。手动模式固定使用活跃账号；自动模式从活跃账号起轮询可用账号。
-- **模型目录**：读取最近更新的有效桌面 profile 的 `opencode.json → provider.QianfanPersonalQuota.models`，只保留文本输出模型，并按 id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，它需要用来折叠合成条目）；配置缺失时回退 `model-text`，模型 tab 展示候选项；目录不代表云端调用权限。
-- **自动模型**：桌面目录里的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠成两个可选条目——`dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）；通道选在模型层，推理等级只给该通道真实存在的档位：文本三档 Standard / Turbo / Ultra（Turbo、Ultra 为会员档），多模态三档在云端逐字段相同，因此只公布一档、宿主不显示推理等级行。两个条目的档位分别记在设置里。
+- **模型目录**：只来自云端网关 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（用账号池换到的模型 token 鉴权，本机实测 58 条），插件不再检测本机 DuMate 桌面应用、也不读其 `opencode.json`。宿主启动与每次重新发现模型时都会拉取；设置页「模型」tab 的**从 DuMate 刷新**按钮（POST `CATALOG_ROUTE`，带 `x-dsh-dumate-write` 头）强制重取。解析时按 id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，它需要用来折叠合成条目），只保留文本输出模型；取不到时保留上一次目录并回退 `model-text`，同时在设置页按原因如实提示（无可用账号 / 登录已失效 / 上游不可用）。目录不代表云端调用权限。
+- **自动模型**：云端目录里的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠成两个可选条目——`dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）；通道选在模型层，推理等级只给该通道真实存在的档位：文本三档 Standard / Turbo / Ultra（Turbo、Ultra 为会员档），多模态三档在云端逐字段相同，因此只公布一档、宿主不显示推理等级行。两个条目的档位分别记在设置里。
 
 云端传输参考 [dumate2api 的 web-pool.js / login-browser.js / accounts.js / dumate-web.js（MIT）](https://github.com/wearetheone777/dumate2api/blob/db5c43483334618139464cc467bd28cf7a678004/)，独立实现；Cookie 管理与账号池落地在插件自有设置文件，与 dumate2api 不共享数据。
 
 ### 积分与签到
 
 在账号面板按账号查询官方余额和近 30 日流水（发放、消耗各取最新一页，最多各 50 条）。余额为 0 与余额未知分别显示；不根据余额差推算流水。自动签到与自动抽奖均默认关闭，需逐账号开启，只有宿主运行且账号启用时才会执行。
+
+积分余额与「即将过期」余额一律四舍五入到整数展示（官方接口会返回小数，落盘快照同样只存整数）。每次打开设置页都会主动向宿主发起一次重查：宿主按当前账号池并发向官方接口取最新余额与最近到期额，再把刷新后的公开投影返回卡片；上游失败时保留上一次的落盘快照，不显示为未知、也不弹错误。
 
 签到与抽奖已彻底解耦：每个账号各有独立的「立即签到」「立即抽奖」按钮，触发各自独立的后端路由与防重复记录；自动签到与自动抽奖各自独立调度、互不耦合，均默认关闭、需逐账号开启。账号面板按账号显示最近抽到的积分（包括 0），并区分跳过、非积分奖品和结果未确认。每个账号按北京时间每天最多抽一次，插件不会代领实物奖品。
 
@@ -29,8 +31,8 @@
 
 本项目是一个 DSH 连接插件：把 DuMate 云端模型接入 DSH 的模型选择器；账号页维护云端账号池，模型卡片展示桌面目录中的模型与本地上下文预算。
 
-- **已实现**：`src/` 下 21 个源文件、18 个测试文件（196 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询与 opt-in 自动签到，`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 检索与签到 CSRF 修复，`0.3.4` 增加模型目录非对话条目过滤与自动模型两通道折叠（按通道档位、文本三档含两档会员），`0.3.5` 增加与签到独立的逐账号 opt-in 每日自动抽奖；签到与抽奖已拆分为各自独立的流程、路由与防重复记录，并提供独立「立即抽奖」按钮。
-- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池、`0.3.1`–`0.3.3` 积分签到与 `0.3.4` 自动模型折叠与 `0.3.5` 自动抽奖由 typecheck、196 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
+- **已实现**：`src/` 下 20 个源文件、18 个测试文件（216 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询与 opt-in 自动签到，`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 检索与签到 CSRF 修复，`0.3.4` 增加模型目录非对话条目过滤与自动模型两通道折叠（按通道档位、文本三档含两档会员），`0.3.5` 增加与签到独立的逐账号 opt-in 每日自动抽奖；签到与抽奖已拆分为各自独立的流程、路由与防重复记录，并提供独立「立即抽奖」按钮；`0.3.6` 积分余额与即将过期余额取整、打开设置页时主动重查最新数据，并把「刷新目录」改为「从 DuMate 刷新」（改读云端实时模型目录）。
+- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池、`0.3.1`–`0.3.3` 积分签到、`0.3.4` 自动模型折叠、`0.3.5` 自动抽奖与 `0.3.6` 积分取整/开页重查由 typecheck、216 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
 - **已实现（协议）**：`src/provider.ts` 把 `reasoning_content` / `reasoning` / `reasoning_text` 映射为独立 `reasoning` 块、把 `content` 映射为 `text` 块，转发 `tools`、`assistant.tool_calls` 与 `tool.tool_call_id`，并把分片 `delta.tool_calls` 合并为 SDK `tool-call` 块；`finish_reason` 分别映射 `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`，usage 在终止 finish 之前派发；缺账号 / token 失效 / 上游 HTTP 错误以标准 `finish {kind:"error"|"aborted", failure}` 上报，不伪装成助手正文。
 - **规划中／未实现**：多模态能力的真实宿主复测、自动续跑、DSML、CLI。多模型目录与按通道档位的自动模型已实现（离线单测 + 构建覆盖）；`dm-auto-model/mm` 的图片输入声明来自桌面目录的 `modalities`，与其它模型一样尚未在真实宿主复测。这些未复测能力不宣称已验证。
 
@@ -44,7 +46,7 @@
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | 依赖、类型检查、构建与测试配置 |
 | `cordis.patch.yml` | 宿主 bundle 的最小 insert 装配 |
 | `src/` | 插件实现：宿主入口、provider、账号池换票、浏览器登录、目录、上下文预算、设置存储、client 装配、模型卡片、文案、积分查询与签到抽奖 |
-| `tests/` | 196 个用例：积分快照缓存读写与坏条目丢弃、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支、签到与抽奖独立防重复与每日调度（含独立自动抽奖调度）、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约、自动模型折叠与按通道档位（目录折叠成两条目、只在多模态条目声明图片输入、任一子 id 启用即条目启用、六条真实 id 不外泄、两通道档位独立存取与旧 `{track,level}` 兼容、档位面板按通道分行且单档通道不画按钮） |
+| `tests/` | 216 个用例：积分快照缓存读写、坏条目丢弃与旧小数条目归一、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支（含取整与开页主动重查）、签到与抽奖独立防重复与每日调度（含独立自动抽奖调度）、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约、自动模型折叠与按通道档位（目录折叠成两条目、只在多模态条目声明图片输入、任一子 id 启用即条目启用、六条真实 id 不外泄、两通道档位独立存取与旧 `{track,level}` 兼容、档位面板按通道分行且单档通道不画按钮） |
 | `scripts/probe-*.mjs` | 4 个只读探针（不打印 token、不刷新凭据、不写入） |
 | `.gitignore` | 忽略 `node_modules`、`lib/`、凭据与日志 |
 
@@ -131,7 +133,7 @@
 │   ├── card-state.ts       contract.ts        context-budget.ts
 │   ├── locale.ts           client.ts          connection.ts
 │   ├── model-card.tsx      credentials.ts     native-modality.ts
-│   ├── desktop-catalog.ts  model-style.ts     points-api.ts
+│   ├── model-style.ts      points-api.ts
 │   ├── points-service.ts
 ├── tests/                  17 个 *.test.ts
 ├── scripts/                probe-models.mjs / probe-credits.mjs
