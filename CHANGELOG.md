@@ -4,6 +4,17 @@
 
 
 
+
+## [0.3.6] - 2026-12-12
+
+### Features
+
+- feat: cloud-only model catalog, session expiry handling, points refresh
+
+### Docs
+
+- docs: update CHANGELOG for v0.3.5
+
 ## [0.3.5] - 2026-12-09
 
 ### Features
