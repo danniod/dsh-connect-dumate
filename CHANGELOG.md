@@ -5,6 +5,17 @@
 
 
 
+
+## [1.0.0] - 2026-12-13
+
+### Features
+
+- feat: 适配 DSH 0.3.0-rc.1 宿主版本线
+
+### Docs
+
+- docs: update CHANGELOG for v0.3.6
+
 ## [0.3.6] - 2026-12-12
 
 ### Features
