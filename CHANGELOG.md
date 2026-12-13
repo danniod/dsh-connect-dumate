@@ -6,6 +6,23 @@
 
 
 
+
+## [1.0.1] - 2026-12-13
+
+### Features
+
+- feat: 输入框 DuMate 积分徽标与账号池小窗（1.0.1）
+
+### Fixes
+
+- fix: 主域切换到 dumate.baidu.com，积分接口换域兜底
+
+### Docs
+
+- docs: 在 DESIGN 里补记积分余额/流水的换域兜底口径
+- docs: 补插件用法文档、实测口径与三种安装方式
+- docs: update CHANGELOG for v1.0.0
+
 ## [1.0.0] - 2026-12-13
 
 ### Features
