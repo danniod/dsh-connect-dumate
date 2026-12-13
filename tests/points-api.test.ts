@@ -34,7 +34,21 @@ describe("readPoints", () => {
     expect(urls.map(url => url.pathname)).toEqual(["quota_overview", "records/charge", "records/usage"].map(p => "/api/dumate/points/" + p));
     expect(urls[0]!.searchParams.get("ignoreLoginBonus")).toBe("true");
     for (const url of urls.slice(1)) expect(Number(url.searchParams.get("endAt"))).toBeGreaterThan(Number(url.searchParams.get("startAt")));
-    expect(fetcher.mock.calls.every(([url, init]) => url.startsWith("https://www.dumate.cn/") && init.method === "GET" && init.redirect === "error")).toBe(true);
+    expect(fetcher.mock.calls.every(([url, init]) => url.startsWith("https://dumate.baidu.com/") && init.method === "GET" && init.redirect === "error")).toBe(true);
+  });
+  it("falls back to the console host when the web host answers with an empty body", async () => {
+    // 旧域 www.dumate.cn 对 quota_overview / records/usage 回 200 + 空 body：必须换域，不能当成余额为零。
+    const fetcher = vi.fn(async (url: string) => {
+      if (new URL(url).origin === "https://dumate.baidu.com") return new Response("", { status: 200 });
+      const path = new URL(url).pathname;
+      if (path.endsWith("/quota_overview")) return Response.json(ok({ totalPoints: 12, usedPoints: 2,
+        incremental: [{ status: "active", totalPoints: 5, usedPoints: 0, expireDate: 2000000000 }] }));
+      return Response.json(ok({ list: [] }));
+    });
+    vi.stubGlobal("fetch", fetcher);
+    expect(await readPoints(account)).toEqual({ balance: 10, expiring: { amount: 5, expiresAt: "2033-05-18T03:33:20.000Z" }, records: [], total: 0 });
+    const origins = new Set(fetcher.mock.calls.map(([url]) => new URL(String(url)).origin));
+    expect([...origins].sort()).toEqual(["https://console.bce.baidu.com", "https://dumate.baidu.com"]);
   });
   it("rounds a fractional balance and expiring amount to whole points", async () => {
     mock(ok({ totalPoints: "12.4", usedPoints: "0.1",

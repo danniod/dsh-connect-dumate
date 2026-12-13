@@ -8,7 +8,8 @@
 
 - **添加账号**：账号页点「添加账号」→ 插件用 `playwright-core` 拉起系统浏览器并打开百度账号登录页（`login.bce.baidu.com`）→ 用户完成登录（短信 / 账号 / 扫码 / 子用户）→ 插件自动抓取 `BDUSS` 与会话 Cookie 存入账号池。浏览器登录需要图形界面。
 - **凭据存储**：Cookie 明文写入 `~/.dsh/dsh-connect-dumate.settings.json`（mode 0600），与 dumate2api 的 `data/web-accounts.json` 同口径；任何公开响应、日志、状态页一律不回显 Cookie 值，UI 只显示账号昵称。
-- **token 管理**：每个账号按需向 `www.dumate.cn/api/dumate/app/token/get` 换发模型 token（提前 5 分钟刷新、并发去重、401 清缓存），双域容灾（`www.dumate.cn` 与 `console.bce.baidu.com`）。
+- **token 管理**：每个账号按需向 `dumate.baidu.com/api/dumate/app/token/get` 换发模型 token（提前 5 分钟刷新、并发去重、401 清缓存），双域容灾（`dumate.baidu.com` 与 `console.bce.baidu.com`）。
+- **积分查询**：余额与流水同样按 `dumate.baidu.com` → `console.bce.baidu.com` 顺序换域重试；旧域 `www.dumate.cn` 对部分积分接口只回空 body，已不再使用。
 - **调度模式**：设置页配置「手动选号 / 自动轮询」。手动模式固定使用活跃账号；自动模式从活跃账号起轮询可用账号。
 - **模型目录**：只来自云端网关 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（用账号池换到的模型 token 鉴权，本机实测 58 条），插件不再检测本机 DuMate 桌面应用、也不读其 `opencode.json`。宿主启动与每次重新发现模型时都会拉取；设置页「模型」tab 的**从 DuMate 刷新**按钮（POST `CATALOG_ROUTE`，带 `x-dsh-dumate-write` 头）强制重取。解析时按 id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，它需要用来折叠合成条目），只保留文本输出模型；取不到时保留上一次目录并回退 `model-text`，同时在设置页按原因如实提示（无可用账号 / 登录已失效 / 上游不可用）。目录不代表云端调用权限。
 - **自动模型**：云端目录里的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠成两个可选条目——`dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）；通道选在模型层，推理等级只给该通道真实存在的档位：文本三档 Standard / Turbo / Ultra（Turbo、Ultra 为会员档），多模态三档在云端逐字段相同，因此只公布一档、宿主不显示推理等级行。两个条目的档位分别记在设置里。

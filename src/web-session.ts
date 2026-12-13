@@ -1,13 +1,15 @@
 /**
  * 参考了谁：dumate2api（MIT, wearetheone777）src/web-pool.js @ db5c434
  * 参考了什么：GET {host}/api/dumate/app/token/get 带 Cookie 换模型 token（响应 {result:{token,expired_at}}）、提前 5 分钟刷新、
- *             并发共享同一 promise、401 清缓存；用户信息 GET {host}/api/dumate/user/info；双域容灾（www.dumate.cn 与 console.bce.baidu.com）。
+ *             并发共享同一 promise、401 清缓存；用户信息 GET {host}/api/dumate/user/info；双域容灾（dumate.baidu.com 与 console.bce.baidu.com）。
  * 改动了什么：只保留云端账号池所需的按账号换票/选号/用户信息读取，不移植惩罚/冷却/熔断；Cookie 与 token 只在内存与插件设置文件之间传递，
  *             任何公开响应都不回显；超时 15 秒；账号列表与调度由宿主（index.ts）持有，本模块只负责按账号取票与公开投影。
  */
 import type { CloudAccount, CloudAccountPublic } from "./contract";
 
-export const WEB_HOST = "https://www.dumate.cn";
+/** DuMate Web 端主域：www.dumate.cn 已 301 到该域，旧域部分接口只回空 body，故不再作为首选。 */
+export const WEB_HOST = "https://dumate.baidu.com";
+/** 换票/用户信息的主机顺序：主域优先，console 作为容灾。 */
 const WEB_HOSTS = [WEB_HOST, "https://console.bce.baidu.com"];
 const TOKEN_PATH = "/api/dumate/app/token/get";
 const USER_PATH = "/api/dumate/user/info";

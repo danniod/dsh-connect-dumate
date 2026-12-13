@@ -10,7 +10,7 @@
 
 - 账号：`CloudAccount{id,cookie,enabled,uid?,nickname?,lastUsedAt?,lastError?,createdAt}`，公开投影 `CloudAccountPublic{id,enabled,uid,nickname,lastUsedAt,lastError,active,configured}` 不含 cookie。
 - 凭据：Cookie 明文落盘 `~/.dsh/dsh-connect-dumate.settings.json`（mode 0600，≤50 条、单条 ≤65536 字符、按 BDUSS 尾 6 位去重），与 dumate2api `data/web-accounts.json` 同口径。
-- 换票：`GET {host}/api/dumate/app/token/get` 带 Cookie 换模型 token（`{result:{token,expired_at}}`），提前 5 分钟刷新、并发去重、401 清缓存，双域容灾 `www.dumate.cn` / `console.bce.baidu.com`。
+- 换票：`GET {host}/api/dumate/app/token/get` 带 Cookie 换模型 token（`{result:{token,expired_at}}`），提前 5 分钟刷新、并发去重、401 清缓存，双域容灾 `dumate.baidu.com` / `console.bce.baidu.com`（旧域 `www.dumate.cn` 已 301 到 `dumate.baidu.com`，且对部分积分接口只回空 body，故不再作为首选）。
 - 用户信息：`GET {host}/api/dumate/user/info` 返回 `{uid,nickname}`（映射 `uid||userId`、`nickname||displayName||name`）。
 - 调度：`scheduleMode = "manual" | "auto"`；手动固定 `activeAccountId`（缺省首个可用），自动从活跃账号起轮询。
 - 目录：**唯一来源是云端网关** `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（本机实测 58 条，含 `limit.input/output`、`modalities.input`、`thinking.mode`），用账号池换到的模型 token 鉴权；插件不检测本机 DuMate 桌面应用、不读其 `opencode.json`（`src/desktop-catalog.ts` 已删除）。启动、宿主发现与设置页「从 DuMate 刷新」（POST `CATALOG_ROUTE`）都走同一条拉取路径，来源记为 `cloud`。只保留文本输出模型，并按 id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，折叠合成条目需要它）；取不到时保留上一次目录并回退 `model-text`。
@@ -30,7 +30,7 @@
 | # | 项目 | 结果 | 取证方式 |
 | --- | --- | --- | --- |
 | 1 | 登录方式 | DuMate 登录走百度账号体系：`login.bce.baidu.com` 短信 / 账号 / 扫码 + 子用户；身份托管于 `BDUSS` 与 `console.bce.baidu.com` 会话 Cookie | Chrome 实测 + dumate2api `src/login-browser.js`（db5c434）对照 |
-| 2 | 用户信息 | `GET /api/dumate/user/info` 返回 `{uid,nickname}`；未登录 401 `{"code":10001,"message":"登录已经过期"}` | Chrome 实测（www.dumate.cn，未登录态） |
+| 2 | 用户信息 | `GET /api/dumate/user/info` 返回 `{uid,nickname}`；未登录 401 `{"code":10001,"message":"登录已经过期"}` | Chrome 实测（dumate.baidu.com，未登录态，2026-12-13 复验） |
 | 3 | token 换发 | `GET /api/dumate/app/token/get` 带 Cookie 返回 `{result:{token,expired_at}}`，约 1 小时有效；未登录 401 同上 | dumate2api `src/web-pool.js` + Chrome 实测 |
 | 4 | 云端推理网关 | `POST https://dumate-svc.baidu.com/gateway/apis/v1/chat/completions`，头 `Authorization: Bearer <token>` + `X-Dumate-Client-Type: web` + `X-Dumate-Account-Id: global`，流式/非流式皆可 | dumate2api `src/web-pool.js` |
 | 5 | 历史目录 | 用户早先提供的 `/v3/config` 返回 200、28 个模型（16 个 `cli`）；**历史取证**，不是当前目录计数 | 只读探针 + 历史记录 |

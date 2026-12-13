@@ -2,7 +2,8 @@
  * 参考了谁：dumate2api（MIT, Copyright (c) 2026 dumate2api contributors）
  * 参考了什么：db5c434 的 src/dumate-web.js 中积分余额/流水/签到接口路径与请求头口径；字段按 DuMate 官方客户端映射
  * 改动了什么：仅实现余额与近 30 日流水的只读查询、逐账号签到；抽奖协议沿用本项目历史提交 32143c2:src/console-upstream.ts 的
- *             console.bce.baidu.com growth-plan/draw，先查剩余次数再抽、写占位防重复、北京时间每天一次；不打包上游源码，Cookie 不回显，错误折叠为固定文案
+ *             console.bce.baidu.com growth-plan/draw，先查剩余次数再抽、写占位防重复、北京时间每天一次；不打包上游源码，Cookie 不回显，错误折叠为固定文案；
+ *             余额/流水按 pointsHosts 顺序换域重试（旧域 www.dumate.cn 对部分积分接口只回空 body）
  */
 import { POINTS_PAGE_SIZE, roundPoints, type CloudAccount, type DrawResult, type PointsExpiry } from "./contract";
 export { POINTS_PAGE_SIZE };
@@ -12,9 +13,14 @@ type PointsRecord = { time: string; description: string; amount: number; kind: "
 type Points = { balance: number | null; expiring: PointsExpiry | null; records: PointsRecord[] | null; total: number | null };
 export type PointsSummary = { balance: number | null; expiring: PointsExpiry | null };
 export type PointsQuery = { from?: string; to?: string; page?: number; limit?: number };
-const base = WEB_HOST + "/api/dumate/points/";
 const consoleOrigin = "https://console.bce.baidu.com";
 const checkInBase = consoleOrigin + "/api/dumate/points/";
+/**
+ * 余额/流水的主机顺序：Web 主域优先，console 兜底。
+ * 旧域 www.dumate.cn 对 quota_overview / records/usage 只回 200 + 空 body，
+ * 因此任一主机拿不到可解析载荷就换下一个，而不是把空响应当成余额为零。
+ */
+const pointsHosts = [WEB_HOST, consoleOrigin] as const;
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -37,13 +43,15 @@ async function payload(response: Response): Promise<unknown> {
 }
 
 async function request(account: CloudAccount, path: string, method: "GET" | "POST" = "GET"): Promise<unknown> {
-  try {
-    return await payload(await fetch(base + path, {
-      method, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000),
-      headers: { cookie: account.cookie, accept: "application/json", origin: WEB_HOST,
-        referer: WEB_HOST + "/app", "x-dumate-client-type": "web" },
-    }));
-  } catch { /* Only a fixed message may cross the account boundary. */ }
+  for (const host of pointsHosts) {
+    try {
+      return await payload(await fetch(host + "/api/dumate/points/" + path, {
+        method, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8000),
+        headers: { cookie: account.cookie, accept: "application/json", origin: host,
+          referer: host + "/app", "x-dumate-client-type": "web" },
+      }));
+    } catch { /* Only a fixed message may cross the account boundary; try the next host. */ }
+  }
   throw new Error("积分接口请求失败");
 }
 

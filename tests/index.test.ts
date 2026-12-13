@@ -118,7 +118,7 @@ afterEach(() => {
   process.env = { ...originalEnv };
 });
 
-const WEB_HOST = "https://www.dumate.cn";
+const WEB_HOST = "https://dumate.baidu.com";
 const WEB_TOKEN_ROUTE = WEB_HOST + "/api/dumate/app/token/get";
 const WEB_USER_ROUTE = WEB_HOST + "/api/dumate/user/info";
 const cookieText = "BDUSS=fixture-bduss;STOKEN=st";

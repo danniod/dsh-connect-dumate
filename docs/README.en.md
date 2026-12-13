@@ -91,7 +91,7 @@ Common contract: **GET only**, **never prints tokens or credentials**, **never c
 - A historical upstream `/v3/config` payload returned **200 with 28 models**, of which **16 were `cli` models**, with credit multipliers, context/output limits, reasoning tiers and multimodal flags. **Those numbers are historical evidence**; it is not the current catalogue size.
 - The live cloud catalogue `GET https://dumate-svc.baidu.com/gateway/apis/v1/models` with `Authorization: Bearer <token>` returned **200 with 58 entries** (measured on this machine, 2026-12-12), each with `limit{input,output}`, `modalities{input,output,tool_result}` and `thinking{mode,levels?,default_effort?}`; 35 entries remain after non-chat filtering.
 - DuMate sign-in uses the Baidu account system (`login.bce.baidu.com` SMS / account / QR + sub-users), with identity held by `BDUSS` plus `console.bce.baidu.com` session cookies; the user-info endpoint `GET /api/dumate/user/info` returns `{uid,nickname}`.
-- When signed out, both `www.dumate.cn/api/dumate/app/token/get` and `/api/dumate/user/info` return 401 `{"code":10001,"message":"登录已经过期"}` (Chrome evidence).
+- When signed out, both `dumate.baidu.com/api/dumate/app/token/get` and `/api/dumate/user/info` return 401 `{"code":10001,"message":"登录已经过期"}` (Chrome evidence, re-verified 2026-12-13); the legacy `www.dumate.cn` now 301-redirects here.
 
 The full desensitised record and how each item was obtained live in [`DESIGN.md`](./DESIGN.md) §4; this file keeps only the auditable aggregate numbers and field shapes.
 

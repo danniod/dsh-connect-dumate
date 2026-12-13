@@ -91,7 +91,7 @@
 - 用户早先提供的上游 `/v3/config` 形态返回 **200、28 个模型**，其中 **16 个 `cli` 模型**；字段含 credits 倍率、上下文/输出上限、reasoning 档位与多模态标记。**该数值属历史取证**，不是当前目录计数。
 - 云端实时目录 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models` 带 `Authorization: Bearer <token>` 返回 **200、58 条**（本机实测 2026-12-12），逐条含 `limit{input,output}`、`modalities{input,output,tool_result}`、`thinking{mode,levels?,default_effort?}`，按非对话用途过滤后剩 35 条。
 - DuMate 登录走百度账号体系（`login.bce.baidu.com` 短信 / 账号 / 扫码 + 子用户），身份托管于 `BDUSS` 与 `console.bce.baidu.com` 会话 Cookie；用户信息接口 `GET /api/dumate/user/info` 返回 `{uid,nickname}`。
-- 未登录时 `www.dumate.cn/api/dumate/app/token/get` 与 `/api/dumate/user/info` 均 401 `{"code":10001,"message":"登录已经过期"}`（Chrome 实测）。
+- 未登录时 `dumate.baidu.com/api/dumate/app/token/get` 与 `/api/dumate/user/info` 均 401 `{"code":10001,"message":"登录已经过期"}`（Chrome 实测，2026-12-13 复验）；旧域 `www.dumate.cn` 现 301 到该域。
 
 完整脱敏记录与取证方式见 [`DESIGN.md`](./DESIGN.md) §4；本文件只保留可复核的聚合数字与字段形态。
 
