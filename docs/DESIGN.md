@@ -74,6 +74,8 @@
 | `src/contract.ts` | 无第三方参考实现 | 无 | 云端契约：`LOGIN_ROUTE` / `POINTS_ROUTE`、`CLOUD_GATEWAY_BASE_URL`、`CLOUD_MODEL`、`CloudAccount` / `CloudLoginState` / `CloudConnectionSnapshot` / `DrawResult` 类型（`consoleCookieVerified` / `autoCheckIn` / `autoDraw` / `lastDraw`）与 83 个文案键（0.3.1 积分签到 21 键） | 已落地 |
 | `src/model-entry.tsx` | 无第三方参考实现 | 模型页插槽 | 设置弹窗与 dialog 懒加载；样式迁至 `src/model-style.ts`；每次打开弹窗递增 `openRevision`，卡片据此主动重查积分 | 已落地 |
 | `src/model-style.ts` | 无第三方参考实现 | 无（CSS 变量沿用 DSH 设计系统 `dsw-alias-*`） | 把 `src/model-entry.tsx` 内联样式抽为 `modelStyle` 字符串常量，补齐 tab 分区、账号表格、窄屏容器查询与响应式布局 | 已落地 |
+| `src/chip-state.ts` | 无第三方参考实现 | `src/model-card.tsx` 的账号公开投影口径；宿主 `@deepseek-ai/dsh-client-ui-model-selection` 的 `ModelDirectoryState.current` 快照形状 | 输入框积分徽标的纯逻辑层：`dumateSelected` 判定当前会话是否选中 DuMate 模型、`readPool` 把 STATUS / CONNECT 回执解析成账号池、`activeAccountOf` 按「active 标记 → activeAccountId」兜底、`balanceText` / `poolRows` 的展示口径；不含 React、DOM 与网络 | 已落地 |
+| `src/points-chip.tsx` | 无第三方参考实现 | `src/model-entry.tsx` 的 dialog + `openRevision` 懒加载写法；`src/model-card.tsx` 的 `expiringLabel` 与「CONNECT 回执只合并账号投影」口径 | 挂在 `conversation.input.right`：选中 DuMate 时渲染「DuMate · 余额」胶囊（`CHIP_BRAND` + `CHIP_SEPARATOR` + 余额），挂载即只读 `STATUS_ROUTE` 取一次账号池，点开小窗先读 STATUS 再 POST `CONNECT_ROUTE` 刷新余额（同一 ticket 防竞态），账号池用 `popover="manual"` 贴徽标正上方 8px、左对齐并夹在视口内，点空白/点徽标/Esc 关闭，小窗右上角齿轮先关小窗再打开插件设置弹窗并递增 `openRevision`；根元素自带 `modelStyle` 样式表 | 已落地 |
 | `src/points-api.ts` | `dumate2api`（MIT, dumate2api contributors） | `db5c434` 的 `src/dumate-web.js` 中积分余额/流水/签到接口路径与请求头口径 | 实现余额与近 30 日流水只读查询、逐账号签到；抽奖协议沿用本项目 `32143c2:src/console-upstream.ts` 的 `console.bce.baidu.com` growth-plan/draw，先查剩余次数再抽、写占位防重、北京时间每日一次；Cookie 不回显 | 已落地 |
 | `src/points-service.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 签到与抽奖两条独立流程：`createCheckInFlow` 只做签到（wx 占位防并发、每日一次），`createDrawFlow` 只管抽奖（按 sha256(account.id) 分目录保存逐账号结果、`wx` 占位防并发与重复、过期记录清理）；两者目录互不读写；30 分钟 tick 的每日自动签到逐账号 opt-in 且不触发抽奖 | 已落地 |
 | `src/points-cache.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 积分余额/最近到期积分的派生缓存落盘为设置文件旁的 `.points.json`：逐条校验、坏条目丢弃、写入 0600 且不留临时文件，读取时把旧版本的小数条目归一到整数；避免按账号刷新频率反复重写含 Cookie 的设置文件 | 已落地 |
@@ -85,8 +87,8 @@
 | `src/connection.ts` | 无第三方参考实现 | 无 | `LOOPBACK_HOSTS` 与 `normaliseLoopbackBaseUrl`；后者仅测试引用，运行时用 `LOOPBACK_HOSTS` 做护栏 | 已落地 |
 | `src/credentials.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | 本机已登录会话的只读取证与诊断脱敏 | GET-only 路径闸门、不刷新/不写盘/不打印值；`uin` / 昵称占位；`desensitiseIdentity / assertReadOnlyPath` 仅测试引用，云端运行时不再 import | 已落地 |
 | `src/native-modality.ts` | 无第三方参考实现 | 无 | 精确 id 核验表，默认空、未登记一律「待核实」；卡片不展示该列但口径保留 | 已落地 |
-| `src/client.ts` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | client 的 locale/slots/settings.models.footer 装配 | 只保留最小装配；`inject = ["slots", "locale"]`；独立 `CORDIS_ROW_ID` | 已落地 |
-| `tests/*.test.ts`（18 个） | 无第三方参考实现 | 无 | 216 个用例：积分快照缓存读写、坏条目丢弃与旧小数条目归一、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（SDK `BlockAssembler` 组装、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支（含取整与开页主动重查）、`wx` 占位防重复与每日调度（签到/抽奖各自独立的自动调度）、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 | 已落地 |
+| `src/client.ts` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | client 的 locale/slots/settings.models.footer 装配 | 只保留最小装配；`inject = ["slots", "locale"]`；独立 `CORDIS_ROW_ID`；1.0.1 起在 `conversation.input.right` 注册积分徽标，模型选择经 `ctx.get("modelDirectories").directoryFor(sessionId).store` 软读取，缺服务/形状不符时徽标只隐藏 | 已落地 |
+| `tests/*.test.ts`（20 个） | 无第三方参考实现 | 无 | 238 个用例（1.0.1 新增 22 个：徽标纯逻辑 7、徽标组件 14、积分换域兜底 1）：积分徽标的 dumate 判定 / 账号池投影 / 余额与到期文案、隐藏分支零请求、挂载即取数与「挂载不发写请求」、小窗账号行、齿轮进入设置弹窗；积分快照缓存读写、坏条目丢弃与旧小数条目归一、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（SDK `BlockAssembler` 组装、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支（含取整与开页主动重查）、`wx` 占位防重复与每日调度（签到/抽奖各自独立的自动调度）、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约 | 已落地 |
 | `scripts/probe-*.mjs`（4 个） | `dumate2api`（MIT）间接佐证；`dsh-dumate-connect`（MIT, Corrine Hu） | 上游目录/积分/凭据/回环端点形态 | 只发 GET、不打印凭据、不写盘、输出脱敏 | 已落地 |
 | `tsdown.config.ts` / `vitest.config.ts` | 无第三方参考实现 | 无 | node 入口产出 `lib/index.js` + dts、client 入口 CJS 包装；测试仅收集 `tests/**/*.test.ts` | 已落地 |
 | `cordis.patch.yml` | `dsh-connect-trae`、`dsh-connect-workbuddy`（MIT, LaoDing） | 最小 `insert` 装配形态 | 只声明本项目独立 id / name（`CORDIS_ROW_ID`） | 已落地 |
@@ -100,7 +102,21 @@
 1. **未核实链接**：`dsh-dumate-connect` 与 `corrinehu/dsh-workbuddy-connect` 仓库实测 404，任何文档不得给出猜测 URL。
 2. **截断的实证**：本机回环端点第 4 项结论缺失，标「待补充实证」，不靠推断补齐。
 3. **Cookie 明文落盘**：与 dumate2api 同口径（mode 0600），风险由设置文件权限与宿主 API 回显闸门承担；任何日志/文档/探针输出不得出现原始 Cookie、`uin`、昵称或 token。
-4. **真实宿主实测**：`1.0.0` 已在真实 DSH 宿主安装并实测通过——真实宿主装配、浏览器登录弹窗、真实换票与真实会话均跑通，流程见根 README「插件使用说明」；typecheck、216 单测、构建与 pack 清单是离线覆盖层。插件自身只写本机设置文件，不写宿主 / profile 目录。
+4. **真实宿主实测**：`1.0.0` 已在真实 DSH 宿主安装并实测通过——真实宿主装配、浏览器登录弹窗、真实换票与真实会话均跑通，流程见根 README「插件使用说明」；typecheck、单测（1.0.0 为 216，1.0.1 为 238）、构建与 pack 清单是离线覆盖层。插件自身只写本机设置文件，不写宿主 / profile 目录。
 5. **未实现不写成现状**：自动续跑、DSML、CLI 一律标「规划中／未实现」；云端账号池、浏览器登录、思考/输出分离与工具调用已实现并经真实宿主实测；多模型目录与按通道档位的自动模型已实现并由离线单测 + 构建覆盖；`dm-auto-model/mm` 的图片输入声明来自云端目录的 `modalities` 字段，随 `1.0.0` 装入选型可用，未单独构造多模态会话验证。
 6. **Apache-2.0 边界**：本项目不复制、不修改 `dsh-codex-connect` 源码；若将来引入，先更新 `THIRD_PARTY_NOTICES.md` §3。
 7. **playwright-core**：内置登录复用系统浏览器；无显示环境返回 `no-display` 。`playwright-core` 为 npm 依赖，其许可证随 npm 包携带。
+
+## 7. 输入框积分徽标（1.0.1）
+
+挂在 `conversation.input.right`：宿主 `InputBar` 先渲染这个 list 插槽，再渲染 `conversation.input.model`，所以徽标正好落在模型选择器左侧；list 行根是 `display:contents` 的 `div`，徽标自己的 `span.dm-chip` 直接参与工具栏 flex 行。
+
+- **可见条件**：`ctx.get("modelDirectories").directoryFor(sessionId).store`（会话 `ModelDirectoryState`）里 `current.provider === DUMATE_PROVIDER`；服务未挂载、会话无绑定或形状不符时徽标返回 `null`（行根留空），不影响其它注册。
+- **取数**：挂载即发一次只读 `GET STATUS_ROUTE`（`accept: application/json`、`cache: no-store`）；点开小窗先读 STATUS，再 `POST CONNECT_ROUTE`（`x-dsh-dumate-write: 1`、`{refreshPoints:true}`）刷新余额，回执只按账号投影合并，不整轮刷新（否则设置页草稿被清空）。挂载期不发写请求。
+- **竞态**：挂载读取与点击刷新共用同一个递增 ticket，后发起的一轮让前一轮的落池与写请求失效。
+- **小窗**：`popover="manual"`（不用 auto：auto 的 UA light dismiss 会在 pointerdown 收起面板，紧接着徽标自己的 click 又打开，按钮就不成其为开关）+ `position: fixed`；打开时读徽标 `getBoundingClientRect()`，把面板放在徽标正上方 8px、左对齐并夹在视口内（`left = Math.max(8, Math.min(chip.left, innerWidth - width - 8))`、`bottom = innerHeight - chip.top + 8`）。尺寸按内容收缩（`width: max-content`、最宽 `min(320px, 100vw - 16px)`、最高 `min(320px, 60dvh)`、内边距 10px/12px，账号行 6px 行距），内容只有标题、齿轮与账号行/空态；关闭走「面板内点击不关」「点面板外空白关」「点徽标自身关（并吃掉随后那次 click，避免关了又开）」「Esc 关」，监听只在打开期间挂到 document 捕获阶段，卸载时摘除。
+- **样式**：徽标按宿主 `ModelSelect.module.css` 的 `.trigger` 对齐成 composer 同排控件——28px 高、`--dsw-radius-sm` 圆角、13/20 常规字重、透明底、`--dsw-alias-interactive-bg-hover` 悬停填充、`--dsw-focus-ring-color` 焦点环；品牌「DuMate」与分隔符「·」用 `--dsw-alias-label-caption` 常规字重（分隔符 `opacity: .6`），余额用 `--dsw-alias-label-secondary` + `tabular-nums`，小窗用 `--dsw-radius-md` / `--dsw-alias-border-l1` / `--dsw-elevation-prominent`。composer 工具栏从未挂载设置页样式表，徽标根元素自带 `<style>{modelStyle}</style>`，小窗与设置弹窗共用这一份。popover 的 UA 样式是 `inset: 0; margin: auto`，`.dm-chip-dialog[popover]{position: fixed; inset: auto; margin: 0}` 让位给脚本写入的 left/bottom；设置弹窗仍是原生 `dialog`，重复 `showModal` 会抛 `InvalidStateError`，统一走 `dialog.open` 判空。
+- **齿轮**：第三方插件没有「打开 DSH 设置」的官方客户端 API（`openSettings` 只作为 `settings.launcher` 的 props 下发，`ctx.shortcuts` 不暴露 `invoke`），因此齿轮先关账号池小窗，再打开本插件自己的设置弹窗（复用 `DumateModelCard`，`openRevision` 递增触发一次积分重查）。这是 1.0.1 的定版决策：宿主若将来把 `openSettings` 下发到输入框插槽或暴露可调用的命令注册表，再把齿轮换成跳转 DSH 设置页即可（脚本侧模拟点击不做，脆弱且随宿主改版失效）。
+
+> 实测范围：离线覆盖（typecheck + 238 单测 + 构建）之外，另在复刻页（真实 `.dm-chip-*` CSS + 宿主 token，Chromium）量得面板与徽标的间距 8px、水平左对齐且未越出视口，并验证了点面板内不收、点空白收、点徽标开关一次、Esc 收；尚未在真实 DSH 宿主里目视核对徽标位置与小窗排版。
+

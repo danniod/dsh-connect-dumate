@@ -6,6 +6,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { DumateModelEntry } from "../src/model-entry";
+import { DumatePointsChip } from "../src/points-chip";
 import { apply, name, inject, zh, en } from "../src/client";
 import { LOCALE_NAMESPACE, CORDIS_ROW_ID, PLUGIN_ID, type CardCopy } from "../src/contract";
 
@@ -54,12 +55,17 @@ describe("client presentation", () => {
     expect(inject.some((service) => service.startsWith("@"))).toBe(false);
     expect(h.registrations[0]).toMatchObject({ kind: "locale", namespace: LOCALE_NAMESPACE });
     expect(h.got).toContain(CORDIS_ROW_ID);
-    expect(h.injected).toEqual(["plugins.bundle.config", "plugins.row.config", "settings.models.footer"]);
-    expect(h.registrations.filter((r) => r.kind === "slot").map((r) => r.key ?? r.id)).toEqual([
-      CORDIS_ROW_ID, CORDIS_ROW_ID + "#" + CORDIS_ROW_ID, CORDIS_ROW_ID,
+    expect(h.injected).toEqual([
+      "plugins.bundle.config", "plugins.row.config", "settings.models.footer", "conversation.input.right",
     ]);
-    const section = h.registrations.filter((r) => r.kind === "slot").at(-1) as Record<string, unknown>;
+    expect(h.registrations.filter((r) => r.kind === "slot").map((r) => r.key ?? r.id)).toEqual([
+      CORDIS_ROW_ID, CORDIS_ROW_ID + "#" + CORDIS_ROW_ID, CORDIS_ROW_ID, CORDIS_ROW_ID,
+    ]);
+    const chips = h.registrations.filter((r) => r.kind === "slot");
+    const section = chips.at(-2) as Record<string, unknown>;
     expect(section).toMatchObject({ name: "settings.models.footer", id: CORDIS_ROW_ID, order: 40, component: DumateModelEntry });
+    const chip = chips.at(-1) as Record<string, unknown>;
+    expect(chip).toMatchObject({ name: "conversation.input.right", id: CORDIS_ROW_ID, order: 40, component: DumatePointsChip });
     expect(h.injected).not.toContain("settings.section");
   });
 

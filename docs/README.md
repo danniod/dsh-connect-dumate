@@ -32,6 +32,7 @@
 | `0.3.5` | 逐账号 opt-in 的每日自动抽奖（`autoDraw`，独立 `startDailyDraw` 调度）；签到与抽奖彻底解耦为独立流程、持久化目录、路由与按钮 | 未复测 |
 | `0.3.6` | 模型目录只来自云端网关（删除 `src/desktop-catalog.ts`）；换票区分 `session-expired` / `unavailable` 并提供一键重登；积分余额与到期额取整、打开设置页主动重查；「刷新目录」改为「从 DuMate 刷新」 | 未复测 |
 | `1.0.0` | 适配 DSH 0.3.0：peer 收窄至 `>=0.3.0-rc.1 <0.4.0-0`、React 19、移除 DSH 0.3.0 已废弃的 `@deepseek-ai/dsh-client-ui-settings-plugins` 注入 | 已实测通过 |
+| `1.0.1` | 输入框模型选择器前新增 DuMate+ 积分徽标：选中 `dumate` 模型时显示当前账号可用积分，点开小窗列出账号池与各账号余额，小窗右上角齿轮打开本插件设置弹窗 | 未复测 |
 
 逐版本变更的完整说明（含涉及的字段与文件）见 [`RELEASING.md`](../RELEASING.md) §2；发布记录见 `CHANGELOG.md`。
 
@@ -43,12 +44,13 @@
 - **云端模型目录**：唯一来源 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（本机实测 58 条）；按 id 过滤 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外）；`dm-auto-model/{text|mm}.{L0|L1|L2}` 六条折叠为文本 / 多模态两条通道条目，档位按通道公布。
 - **积分与签到抽奖**：按账号查询官方余额与近 30 日流水、逐账号 opt-in 自动签到与自动抽奖（各按北京时间每日一次）、签到与抽奖独立流程 / 路由 / 按钮 / 防重复记录。
 - **Provider 协议**：`reasoning_content` / `reasoning` / `reasoning_text` → `reasoning` 块，`content` → `text` 块；`tools`、`assistant.tool_calls`、`tool.tool_call_id` 往返；分片 `delta.tool_calls` 合并为 SDK `tool-call` 块；`finish_reason` 映射 `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`，usage 在终止 finish 之前派发；缺账号 / token 失效 / 上游 HTTP 错误以标准 `finish {kind:"error"|"aborted", failure}` 上报，不伪装成助手正文。
+- **积分徽标**：`conversation.input.right` 插槽（渲染在模型选择器左侧）。当前会话选中的 provider 为 `dumate` 时显示「DuMate · N」（品牌与余额之间是 `·` 分隔符，不再是加号）；挂载即只读一次 `STATUS_ROUTE`，点开小窗先读 STATUS 再 `POST CONNECT_ROUTE` 刷新余额（同一 ticket 防竞态，挂载期不发写请求）；小窗是贴在徽标正上方 8px 的 `popover="manual"` 面板（左对齐、夹在视口内，按内容收缩、最宽 320px），只有标题、齿轮与账号行（active 排首、昵称/uid 兜底、停用与状态错误标记、即将过期），点面板外空白、点徽标自身或 Esc 关闭；右上角齿轮先关小窗再打开本插件设置弹窗（`DumateModelCard`）。徽标根自带样式表，模型服务缺失时整体隐藏。
 - **宿主路由**：七条回环路由 `CATALOG_ROUTE` / `POINTS_ROUTE` / `STATUS_ROUTE` / `SAVE_ROUTE` / `CONNECT_ROUTE` / `DRAW_ROUTE` / `LOGIN_ROUTE`（登录路由 GET 轮询 + POST 启动）；写操作要求回环 Host/Origin 与 `x-dsh-dumate-write` 专用头。
 
-**验证方式（`1.0.0`）**
+**验证方式（`1.0.1`）**
 
 - `tsc -p tsconfig.json` 在 DSH 0.3.0-rc.1 依赖下通过。
-- `vitest run` 18 个测试文件 / 216 个用例全通过（`vitest.config.ts` 固定 `env: { TZ: "Asia/Shanghai" }`）。范围：积分快照缓存读写、坏条目丢弃与旧小数条目归一、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支（含取整与开页主动重查）、签到与抽奖独立防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约、自动模型折叠与按通道档位。
+- `vitest run` 20 个测试文件 / 238 个用例全通过（1.0.1 新增 22 个：徽标纯逻辑 7、徽标组件 14、积分换域兜底 1）（`vitest.config.ts` 固定 `env: { TZ: "Asia/Shanghai" }`）。范围：积分快照缓存读写、坏条目丢弃与旧小数条目归一、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支（含取整与开页主动重查）、签到与抽奖独立防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约、自动模型折叠与按通道档位、徽标隐藏分支零请求与挂载即取数、小窗贴徽标上方定位与点空白/Esc 关闭。
 - `tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`；`npm pack --dry-run --json` 核对随包清单。
 - 4 个只读探针的契约由 `tests/probes.test.ts` 静态复核：只发 GET、不打印 token、不刷新凭据、不写盘、输出脱敏。
 
@@ -73,7 +75,7 @@
 
 ## 5. 工作原理
 
-`src/index.ts`（宿主注册、七条回环路由、账号池装配、登录流程、调度、`cloudTicket` 选号取票、settingsNs 固定为独立行 id）→ `src/provider.ts`（`LlmAdapter` 子类、思考/输出分离、工具调用与 SSE、401 失效单账号）→ `src/web-session.ts`（按账号换票 / 用户信息 / 公开投影，双域容灾）→ `src/login-service.ts`（playwright-core 弹窗登录、抓取 BDUSS + 会话 Cookie）→ `src/settings-store.ts`（七字段闭合白名单 + 原子写 0600 + 账号去重）→ `src/catalog.ts`（云端目录字段解析 + 预算换算）→ `src/context-budget.ts`（200K 规则）→ `src/connection.ts`（回环护栏）；浏览器侧 `src/model-entry.tsx`（模型页插槽与设置弹窗）→ `src/client.ts`（`inject = ["slots", "locale"]`，locale / keyed 插槽 / settings.models.footer 装配）→ `src/model-card.tsx`（账号/模型/能力/诊断四 tab，404/503 退避重试）→ `src/card-state.ts`（草稿/预算/显式保存状态机）；`src/points-api.ts`（积分余额/流水/签到/抽奖上游调用）→ `src/points-service.ts`（签到与抽奖两条独立流程）→ `src/points-cache.ts`（积分快照落盘缓存）。`src/credentials.ts` 与 `src/native-modality.ts` 分别负责脱敏与「待核实」口径。所有源文件按 `DESIGN.md` §5.3 带三字段头。
+`src/index.ts`（宿主注册、七条回环路由、账号池装配、登录流程、调度、`cloudTicket` 选号取票、settingsNs 固定为独立行 id）→ `src/provider.ts`（`LlmAdapter` 子类、思考/输出分离、工具调用与 SSE、401 失效单账号）→ `src/web-session.ts`（按账号换票 / 用户信息 / 公开投影，双域容灾）→ `src/login-service.ts`（playwright-core 弹窗登录、抓取 BDUSS + 会话 Cookie）→ `src/settings-store.ts`（七字段闭合白名单 + 原子写 0600 + 账号去重）→ `src/catalog.ts`（云端目录字段解析 + 预算换算）→ `src/context-budget.ts`（200K 规则）→ `src/connection.ts`（回环护栏）；浏览器侧 `src/model-entry.tsx`（模型页插槽与设置弹窗）→ `src/client.ts`（`inject = ["slots", "locale"]`，locale / keyed 插槽 / settings.models.footer 装配）→ `src/model-card.tsx`（账号/模型/能力/诊断四 tab，404/503 退避重试）→ `src/card-state.ts`（草稿/预算/显式保存状态机）→ `src/chip-state.ts`（徽标的会话选中判定与账号池投影纯逻辑）→ `src/points-chip.tsx`（`conversation.input.right` 徽标、小窗与齿轮）；`src/points-api.ts`（积分余额/流水/签到/抽奖上游调用）→ `src/points-service.ts`（签到与抽奖两条独立流程）→ `src/points-cache.ts`（积分快照落盘缓存）。`src/credentials.ts` 与 `src/native-modality.ts` 分别负责脱敏与「待核实」口径。所有源文件按 `DESIGN.md` §5.3 带三字段头。
 
 ## 6. 只读探针（已实现）
 

@@ -1,7 +1,8 @@
 /**
  * 参考了谁：无第三方参考实现
  * 参考了什么：无（CSS 变量沿用 DSH 设计系统 dsw-alias-*）
- * 改动了什么：把 src/model-entry.tsx 内联的设置弹窗样式抽为独立 modelStyle 字符串常量，并补齐 tab 分区、账号表格、窄屏容器查询与响应式布局
+ * 改动了什么：把 src/model-entry.tsx 内联的设置弹窗样式抽为独立 modelStyle 字符串常量，并补齐 tab 分区、账号表格、窄屏容器查询与响应式布局；
+ *             追加输入框积分徽标的 .dm-chip-* 样式（胶囊按钮、贴徽标上方的 popover 账号池小窗、活跃/停用/异常标记）。
  */
 export const modelStyle = `
 .dm-entry,.dm-settings{--line:var(--dsw-alias-settings-card-stroke,color-mix(in srgb,currentColor 18%,transparent));--accent:var(--dsw-alias-label-primary,CanvasText);color:var(--dsw-alias-label-primary,CanvasText);font:inherit;overflow-wrap:anywhere}
@@ -90,4 +91,36 @@ export const modelStyle = `
 .dm-settings tr{border-bottom:1px solid var(--line)}}
 @media(max-width:480px) {
 .dm-settings{padding:16px}}
+/* 输入框积分徽标：composer 工具栏里的胶囊按钮与账号池小窗（由 src/points-chip.tsx 注入本样式） */
+.dm-chip{--line:var(--dsw-alias-settings-card-stroke,color-mix(in srgb,currentColor 18%,transparent));--accent:var(--dsw-alias-label-primary,CanvasText);display:inline-flex;align-items:center;position:relative;font:inherit;color:var(--dsw-alias-label-primary,CanvasText);overflow-wrap:anywhere}
+.dm-chip *{box-sizing:border-box}
+/* 与 composer 同排的模型 / 权限触发器对齐：同样的 28px 高、--dsw-radius-sm 圆角、
+   13/20 常规字重、透明底与 hover 填充（见宿主 ModelSelect.module.css 的 .trigger）。 */
+.dm-chip-toggle{display:inline-flex;align-items:center;gap:4px;height:28px;max-width:220px;padding:0 4px 0 8px;border:0;border-radius:var(--dsw-radius-sm,8px);outline:none;background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:13px;line-height:20px;font-weight:400;font-variant-numeric:tabular-nums;cursor:pointer;white-space:nowrap;min-width:0}
+@media (hover:hover){.dm-chip-toggle:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,currentColor 8%,transparent))}}
+.dm-chip-toggle:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,currentColor))}
+.dm-chip-brand{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-caption,inherit)}
+.dm-chip-sep{flex:0 0 auto;color:var(--dsw-alias-label-caption,inherit);opacity:.6}
+.dm-chip-balance{flex:0 0 auto;font-weight:500}
+.dm-chip-dialog{width:max-content;min-width:180px;max-width:min(320px,calc(100vw - 16px));max-height:min(320px,60dvh);overflow:auto;border:1px solid var(--dsw-alias-border-l1,var(--line));border-radius:var(--dsw-radius-md,12px);padding:10px 12px;background:var(--dsw-alias-bg-base,var(--dsw-alias-bg-module-platform,Canvas));box-shadow:var(--dsw-elevation-prominent,none);color:inherit}
+/* popover 的 UA 样式是 inset:0 + margin:auto，这里让出位置给脚本写入的 left/bottom */
+.dm-chip-dialog[popover]{position:fixed;inset:auto;margin:0}
+.dm-chip-dialog button{font:inherit;color:inherit;line-height:1;border:1px solid var(--line);background:transparent;border-radius:6px;padding:2px 6px;cursor:pointer}
+.dm-chip-dialog button:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.dm-chip-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.dm-chip-head strong{font-size:.92rem}
+.dm-chip-gear{font-size:13px;line-height:1}
+.dm-chip-pool{list-style:none;margin:8px 0 0;padding:0}
+.dm-chip-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 8px;align-items:baseline;padding:6px 0;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.dm-chip-row:first-child{border-top:0}
+.dm-chip-row-disabled{opacity:.62}
+.dm-chip-row-active{box-shadow:inset 2px 0 0 var(--accent)}
+.dm-chip-name{display:flex;align-items:center;gap:6px;min-width:0;font-weight:600}
+.dm-chip-name em{font-style:normal;font-size:.75em;font-weight:600;border:1px solid var(--accent);border-radius:999px;padding:0 6px}
+.dm-chip-balance{justify-self:end}
+.dm-chip-expiring,.dm-chip-flag{grid-column:1/-1;font-size:.82em;opacity:.74}
+.dm-chip-flag-error{color:#c62828;opacity:1}
+.dm-chip-empty{margin:8px 0 0;font-size:.9em;opacity:.72}
+@media(max-width:480px){
+.dm-chip-dialog{padding:12px}}
 `;
