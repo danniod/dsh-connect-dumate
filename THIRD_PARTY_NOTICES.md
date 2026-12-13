@@ -75,7 +75,7 @@
 
 - 参考项目的设计事实只用于说明「为什么这样实现」，不构成运行时依赖、API 兼容承诺或背书。
 - 源文件头按 `docs/DESIGN.md` §5.3 的三字段规范标注「参考了谁 / 参考了什么 / 改动了什么」；
-   原创文件也要显式写明「无第三方参考实现」。当前的 21 个 `src/` 文件、18 个 `tests/` 文件、两个构建配置、
+   原创文件也要显式写明「无第三方参考实现」。当前的 20 个 `src/` 文件、18 个 `tests/` 文件、两个构建配置、
    `cordis.patch.yml` 与 4 个只读探针均已带三字段头；`0.3.0` 新增的 `src/login-service.ts`、`src/web-session.ts`、`0.3.3` 新增的 `src/points-cache.ts`
    以及本轮重写的 `tests/index.test.ts`、`tests/provider.test.ts`、`tests/provider-protocol.test.ts`、
    `tests/runtime-integration.test.ts`、`tests/model-card.test.ts`、`tests/settings-store.test.ts`、
@@ -86,11 +86,12 @@
 
 - `LICENSE`：本项目 MIT 全文与 `Copyright (c) 2026 dannio`。
 - `THIRD_PARTY_NOTICES.md`（本文件）：8 个参考项目（5 项概念溯源链 + 3 项实现参照）、许可证、Apache-2.0 §4 说明与改动声明。
-- `README.md` / `README.en.md`：按「连接内核的参照」「插件外观与结构的基准」两类如实标注，并同样列出 3 项实现参照；英文版同等完整。
+- `README.md` / `README.en.md`：按「连接内核的参照」「插件外观与结构的基准」两类如实标注，并同样列出 3 项实现参照；英文版同等完整；版本沿革与实现说明集中在 `docs/README.md` / `docs/README.en.md`。
+- `docs/README.md` / `docs/README.en.md`：版本沿革与兼容性、验证覆盖与边界、实现概览、工作原理、只读探针、脱敏实测与目录结构。
 - `RELEASING.md`：发布前强制步骤「核对溯源与致谢」，确保上面三项在每次发版时同步核对。
 - `docs/DESIGN.md`：源文件头标注规范与逐文件归属表。
 - `cordis.patch.yml` 与构建产物 `lib/`：随插件包分发；`lib/` 由 `npm run build` 生成且被 `.gitignore` 忽略。patch 只声明独立的 `dsh-connect-dumate` 行 id / name，不注入第三方条目。
 
 当前 `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、
-`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md`；
+`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/README.md`、`docs/README.en.md`、`docs/DESIGN.md`、`docs/images`（README 截图）；
 `npm pack --dry-run --json` 实测条目随包（`entryCount` / `size` / `unpackedSize` 随每次发版变化，以当次输出为准）。漏列四份合规文档即视为发布阻断项。

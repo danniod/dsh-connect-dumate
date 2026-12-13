@@ -30,7 +30,10 @@
     "README.md",
     "README.en.md",
     "RELEASING.md",
-    "docs/DESIGN.md"
+    "docs/README.md",
+    "docs/README.en.md",
+    "docs/DESIGN.md",
+    "docs/images"
   ],
   "scripts": {
     "build": "tsdown",

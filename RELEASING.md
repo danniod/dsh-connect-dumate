@@ -1,6 +1,6 @@
 # 发布流程（RELEASING）
 
-> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、18 个测试文件（216 个用例）与 `lib/` 产物；`0.3.1` 在 `0.3.0` 云端账号池单模式（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度）之上增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复，由 typecheck、216 个离线单测与 tsdown 构建覆盖，**真实宿主复测仍待执行**。`0.3.2` 为补丁版本，仅补 `package.json` 的 `repository` 字段（供市场 probe-npm 验证仓库归属），无功能变更。`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 与检索分页、签到改用 console 域并携带 CSRF token。历史版本（`0.1.0`–`0.2.5`）为本机桌面端自动同步 / Web 直连 / 独立网关时代，已随 `0.3.0` 删除。`1.0.0` 适配 DSH 0.3.0：`engines.dsh` 设为 `^0.3.0-rc.1`、peer 收窄到 `>=0.3.0-rc.1 <0.4.0-0`、React 19，并移除 DSH 0.3.0 已废弃的 `@deepseek-ai/dsh-client-ui-settings-plugins` 注入；由 0.3.0-rc.1 依赖下的 typecheck、216 单测、构建与 pack 清单覆盖。
+> 本文件是仓库内发布规程。当前仓库已有 `package.json`、构建脚本、18 个测试文件（216 个用例）与 `lib/` 产物；`0.3.1` 在 `0.3.0` 云端账号池单模式（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度）之上增加按账号积分余额/流水查询、opt-in 自动签到与免费抽奖防重复，由 typecheck、216 个离线单测与 tsdown 构建覆盖，**`1.0.0` 已在真实 DSH 宿主实测通过**。`0.3.2` 为补丁版本，仅补 `package.json` 的 `repository` 字段（供市场 probe-npm 验证仓库归属），无功能变更。`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 与检索分页、签到改用 console 域并携带 CSRF token。历史版本（`0.1.0`–`0.2.5`）为本机桌面端自动同步 / Web 直连 / 独立网关时代，已随 `0.3.0` 删除。`1.0.0` 适配 DSH 0.3.0：`engines.dsh` 设为 `^0.3.0-rc.1`、peer 收窄到 `>=0.3.0-rc.1 <0.4.0-0`、React 19，并移除 DSH 0.3.0 已废弃的 `@deepseek-ai/dsh-client-ui-settings-plugins` 注入；由 0.3.0-rc.1 依赖下的 typecheck、216 单测、构建与 pack 清单覆盖。
 > 下列步骤在每次发版时由维护者逐项执行，任一阻断项未过即不得发版。
 
 ## 0. 发布前总则
@@ -22,8 +22,10 @@
    - 第三节 Apache-2.0 第 4 条四项说明完整：保留声明 / NOTICE 说明 / 声明未修改 / 专利与商标不减损；`dsh-codex-connect` 仍是唯一非 MIT 项。
 2. **`README.md` 与 `README.en.md`**
    - 致谢按「连接内核的参照」与「插件外观与结构的基准」两类如实标注，并同样列出 3 项实现参照；英文版（`Reference for the connection core` / `Baseline for the plugin appearance and structure`）**同等完整**，不得只改一种语言。
+   - 版本沿革、兼容性矩阵与实现说明集中在 `docs/README.md` / `docs/README.en.md`，双语 README 保留「插件使用说明」（安装 / 首次配置 / 日常使用 / 账号与凭据 / 故障排查 / 升级与卸载）、「贡献 / Contributing」与致谢；改版时中英两处同步，不得只在其中一处更新口径。
+   - 「插件使用说明 / Plugin usage」须与当前实现一致：新增或删除路由、设置项、按钮与诊断项时同步增删该节条目，不得保留已删除的设置项或已移除的入口。安装方式须与 npm 发布状态一致：已发布时先写「在 DSH 内直装」（`install_bundle` 传 npm 包名与版本），再写手动方式（本地目录 / tgz）；未发布时反向。
    - 间接转引的 Apache-2.0 项在「说明 / Note」中单独说明，不混入两类的 MIT 清单。
-   - 未实现的能力（多模态能力的真实宿主复测、自动续跑、DSML、CLI）一律标「规划中／未实现 / PLANNED / NOT IMPLEMENTED」；云端账号池、浏览器登录、手动/自动调度已在 `0.3.0` 实现，多模型目录与按通道档位的自动模型已实现（离线单测 + 构建覆盖），均不得写成规划中；`0.3.0` 真实宿主复测未完成、`1.0.0` 的 DSH 0.3.0 兼容同样未经真实宿主复测、`dm-auto-model/mm` 的图片输入声明未经真实宿主复测，按同等口径如实标注。
+   - 未实现的能力（自动续跑、DSML、CLI）一律标「规划中／未实现 / PLANNED / NOT IMPLEMENTED」；云端账号池、浏览器登录、手动/自动调度已在 `0.3.0` 实现，多模型目录与按通道档位的自动模型已实现（离线单测 + 构建覆盖），均不得写成规划中；`0.3.0` 及更早版本的「未复测」标注属当时史实，版本沿革中保留；`1.0.0` 已在真实 DSH 宿主实测通过，发版说明与 README 必须与之一致；`dm-auto-model/mm` 的图片输入声明随 `1.0.0` 装入选型可用，但未单独构造多模态会话验证。
 3. **`docs/DESIGN.md` §5.3**
    - `src/`、`tests/`、`scripts/`、`tsdown.config.ts`、`vitest.config.ts`、`cordis.patch.yml` 每个文件都有三字段头：「参考了谁 / 参考了什么 / 改动了什么」；原创文件写明「无第三方参考实现」。JSON 配置因格式不支持注释，由 §5.3 归属表统一登记。
    - 归属表状态与磁盘一致；已删除文件（local-discovery / console-credentials / console-upstream / rewards-state / rewards-service 及对应测试）不得再登记为存在。
@@ -31,8 +33,8 @@
 4. **`LICENSE`**
    - MIT 全文与 `Copyright (c) 2026 dannio` 未被改动；版权归属变更需先取得权利人确认并同步全部文档。
 5. **随包分发（硬阻断项）**
-   - `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/DESIGN.md`。
-   - 用 `npm pack --dry-run --json` 实测四份合规文档、`docs/DESIGN.md`、`cordis.patch.yml` 与 `lib/` 确实进入 tarball，且不含凭据、探针输出或源码；漏列即阻断。
+   - `package.json` 的 `files` 白名单包含 `lib`、`cordis.patch.yml`、`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/README.md`、`docs/README.en.md`、`docs/DESIGN.md`、`docs/images`（README 截图）。
+   - 用 `npm pack --dry-run --json` 实测四份合规文档、`docs/README.md` / `docs/README.en.md`、`docs/DESIGN.md`、`cordis.patch.yml` 与 `lib/` 确实进入 tarball，且不含凭据、探针输出或源码；漏列即阻断。
 6. **交叉核对**
    - 搜索是否存在未登记的参考项目名、过期链接、旧版权行、残留 `uin` / 昵称、以及「5 项」「尚无 package.json」「无任何第三方依赖」「6 个测试文件 / 34 个用例」「8 个测试文件 / 48 个用例」「7 列完整字段卡片」「三条路由」「两字段白名单」「19 个文案键」「本机桌面端自动同步」「独立网关」「Web 直连」等过期口径（注意：`0.3.1` 已重新实现积分签到/抽奖，不得再将其标为「均已删除」，但也不得沿用 `0.1.0`–`0.2.5` 时代的旧描述）。
    - 确认源文件头引用的每个项目都在 `THIRD_PARTY_NOTICES.md` §2 与双语致谢中登记。
@@ -46,7 +48,7 @@
 - `0.3.3` 变更：积分余额与最近到期积分落盘缓存（`src/points-cache.ts`）、流水分「积分账单／消耗」tab 并支持账号与起止日期检索分页、签到改用 console 域并携带 CSRF token；新增源文件与测试均带三字段头并登记 §5.3。
 - `0.3.4` 变更：模型目录剔除 non-chat 条目时对 `dm-auto-model/*` 例外放行（`src/catalog.ts` 的 `modelFromLocalEntry` 不再对 quota 源跳过过滤）；`dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠为两条合成条目 `dm-auto-model/text` / `dm-auto-model/mm`，推理等级只公布该通道真实档位（文本 Standard / Turbo / Ultra，后两档标注会员；多模态单档不公布 efforts，宿主不渲染推理等级行）；设置字段由 `autoModel` 改为 `autoLevels`（两通道各记一份，旧键兼容读取）；多模态条目声明 `image` 输入并按源尺寸转 base64 上行。
 - `0.3.5` 变更：新增逐账号 opt-in 的每日自动抽奖（`autoDraw`），由独立的 `startDailyDraw` 30 分钟 tick 调度，与自动签到调度互不调用；`CONNECT_ROUTE` 增加 `setAutoDraw` 写操作、`CloudAccount`/`CloudAccountPublic` 与设置白名单增加 `autoDraw` 字段、卡片增加「自动抽奖」勾选框；自动抽奖复用 `createDrawFlow` 的当日防重复，仅对 `statusUnavailable`/`loginRequired` 在下次 tick 重试。
-- `0.3.6` 变更：模型目录改为**只来自云端网关** `GET {CLOUD_GATEWAY_BASE_URL}/models`——删除 `src/desktop-catalog.ts` 与本机 `opencode.json` / `/provider` 两套解析（`src/catalog.ts` 只保留 `parseCloudModels`），插件不再检测本机 DuMate 桌面应用；启动、宿主发现与按钮刷新共用 `refreshCloudCatalog`。换票结果细分为 `ok` / `session-expired` / `unavailable`（`src/web-session.ts` 的 `exchangeToken`）：登录态失效时账号标记 `lastError="session-expired"`，卡片提示「登录状态已失效」并提供「重新登录」按钮；目录刷新失败按 `no-account` / `session-expired` / `unavailable` 分别提示；诊断 tab 的「目录来源」改为「模型来源」，显示「DuMate 云端 · <时间> 更新」。设置页「刷新目录」改为「从 DuMate 刷新」——按钮走 `CATALOG_ROUTE` 的 POST（带写头），由宿主用当前调度账号换票后直接读云端网关 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models` 的实时目录（`src/catalog.ts` 新增 `parseCloudModels`，`src/contract.ts` 新增 `CatalogSource` 与 `refreshed`），成功即发布 `llm/adapters-updated`，失败保留旧目录并如实提示；GET `CATALOG_ROUTE` 仍只读本机桌面配置、不发网络请求。积分余额与即将过期余额四舍五入到整数（`contract.ts` 新增纯函数 `roundPoints`，`points-api.ts` 的 `readPointsSummary`/`expiringFromQuota` 与 `points-cache.ts` 的读取归一都走它）；`CONNECT_ROUTE` 增加 `refreshPoints` 动作，按当前账号池并发重取余额与最近到期额后返回刷新后的公开投影；`model-entry.tsx` 每次打开弹窗递增 `openRevision`，卡片据此在打开设置页时主动重查并合回结果，失败保留上一次的落盘快照。
+- `0.3.6` 变更：模型目录改为**只来自云端网关** `GET {CLOUD_GATEWAY_BASE_URL}/models`——删除 `src/desktop-catalog.ts` 与本机 `opencode.json` / `/provider` 两套解析（`src/catalog.ts` 只保留 `parseCloudModels`），插件不再检测本机 DuMate 桌面应用；启动、宿主发现与按钮刷新共用 `refreshCloudCatalog`。换票结果细分为 `ok` / `session-expired` / `unavailable`（`src/web-session.ts` 的 `exchangeToken`）：登录态失效时账号标记 `lastError="session-expired"`，卡片提示「登录状态已失效」并提供「重新登录」按钮；目录刷新失败按 `no-account` / `session-expired` / `unavailable` 分别提示；诊断 tab 的「目录来源」改为「模型来源」，显示「DuMate 云端 · <时间> 更新」。设置页「刷新目录」改为「从 DuMate 刷新」——按钮走 `CATALOG_ROUTE` 的 POST（带写头），由宿主用当前调度账号换票后直接读云端网关 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models` 的实时目录（`src/catalog.ts` 新增 `parseCloudModels`，`src/contract.ts` 新增 `CatalogSource` 与 `refreshed`），成功即发布 `llm/adapters-updated`，失败保留旧目录并如实提示；GET `CATALOG_ROUTE` 返回当前目录快照（仅在没有缓存时才补拉一次云端目录），只有 POST 才强制重取。积分余额与即将过期余额四舍五入到整数（`contract.ts` 新增纯函数 `roundPoints`，`points-api.ts` 的 `readPointsSummary`/`expiringFromQuota` 与 `points-cache.ts` 的读取归一都走它）；`CONNECT_ROUTE` 增加 `refreshPoints` 动作，按当前账号池并发重取余额与最近到期额后返回刷新后的公开投影；`model-entry.tsx` 每次打开弹窗递增 `openRevision`，卡片据此在打开设置页时主动重查并合回结果，失败保留上一次的落盘快照。
 - `1.0.0` 变更：适配 DSH 0.3.0。`package.json` 的 `engines.dsh` 设为 `^0.3.0-rc.1`；`@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-llm-pi-ai` / `@deepseek-ai/dsh-host-webserver` 的 peer 范围收窄到 `>=0.3.0-rc.1 <0.4.0-0`（旧 `>=0.2.2-rc.1` 双分支删除）；`@deepseek-ai/cordis` 保留 `>=4.0.1-rc.1 <5.0.0 || >=4.0.2 <5.0.0`；`react` peer 改为 `^19.0.0`；`dsh.client.inject` 移除 DSH 0.3.0 已删除的 `@deepseek-ai/dsh-client-ui-settings-plugins`，只保留 `@deepseek-ai/dsh-client-ui-settings` / `@deepseek-ai/dsh-client-ui-slots` / `@deepseek-ai/dsh-client-locale`；`dsh.client.platform` 为 `web`。client 入口 `src/client.ts` 的 `inject` 本就只声明运行时服务名 `["slots","locale"]`（不含任何 npm 包名），`configForms` 由 `ctx.get("configForms")` 安全读取，无需改动。devDependencies 对齐 DSH 0.3.0：`@deepseek-ai/cordis` 4.2.0、`@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-llm-pi-ai` / `@deepseek-ai/dsh-host-webserver` 0.3.0-rc.1、`@deepseek-ai/schemastery` 3.20.0、`@earendil-works/pi-ai` 1.9.0、`react` 19.3.1、`@types/react` 19.3.3。React 19 类型适配只落在测试：`tests/model-entry.test.ts` 为 `React.ReactElement` 默认 `P = unknown` 增加结构类型注解（`ActionChild` / `HeaderChild` / `ContentChild` / `DialogChild`）。类型检查、216 个单测、`tsdown` 构建与 `npm pack` 清单在 0.3.0-rc.1 依赖下通过。
 - 变更记录写入 `CHANGELOG.md`，由 `.github/workflows/release.yml` 在推送 `v<version>` tag 时自动生成（调用 `scripts/update-changelog.mjs`），并自动提交回 `main`；不得手工编辑已发布版本的条目。
 - 确认无未提交改动：`git status --porcelain` 为空（发版提交后）。
@@ -61,9 +63,9 @@
 ## 4. 随包清单复核（发版时实测）
 
 - `npm pack --dry-run --json` 列出全部文件；`entryCount` 以当次输出为准（`size` / `unpackedSize` 每次发版都变化）。
-- 条目至少含：`LICENSE`、`README.md`、`README.en.md`、`RELEASING.md`、`THIRD_PARTY_NOTICES.md`、`cordis.patch.yml`、`docs/DESIGN.md`、`lib/client.js`、`lib/index.d.ts`、`lib/index.js`、`package.json`。
+- 条目至少含：`LICENSE`、`README.md`、`README.en.md`、`RELEASING.md`、`THIRD_PARTY_NOTICES.md`、`cordis.patch.yml`、`docs/README.md`、`docs/README.en.md`、`docs/DESIGN.md`、`docs/images/install-plugin-zh.png`、`docs/images/install-plugin-en.png`、`lib/client.js`、`lib/index.d.ts`、`lib/index.js`、`package.json`。
 - 复核 tarball 内的 `LICENSE` 与 `THIRD_PARTY_NOTICES.md` 内容与仓库一致；不得包含凭据、`.env`、日志、探针输出或本地实测原始数据。
-- 产物：`npm pack` 生成工程目录内的 `dsh-connect-dumate-<version>.tgz`；按用户要求**不写入宿主 / profile 目录**，由用户自行安装。
+- 产物：`npm pack` 生成工程目录内的 `dsh-connect-dumate-<version>.tgz`（手动安装用），**不写入宿主 / profile 目录**；npm 发布后用户也可在 DSH 内直装 `dsh-connect-dumate@<version>`（见 README「插件使用说明」方式一）。
 
 ## 5. 打标签与发布（已由 GitHub Actions 自动化）
 
@@ -75,10 +77,10 @@
 - Trusted Publishing 会自动附带 provenance，不需要 `--provenance`；但 `package.json` 的 `repository` 必须与发布来源仓库一致（大小写敏感）。
 - 发布说明附第 1 节核对结论；workflow 的 Summary 记录发布结果。
 
-## 6. 发布后复核（`1.0.0` 待用户安装后执行）
+## 6. 发布后复核（`1.0.0` 已由用户实测通过；后续版本按本清单逐项执行）
 
 - 下载/安装实际产物，确认四份合规文档随包可读。
-- 在真实 DSH 宿主的模型选择器与模型管理卡片上做一次冒烟检查：模型页出现 DuMate，点击「更多设置」打开账号池弹窗；点「添加账号」能在浏览器弹窗完成百度账号登录并自动入池、仅显示昵称；选择手动/自动调度与活跃账号并保存；模型选择器出现 DuMate 分组与已启用模型；用一次带工具的会话确认思考与正文分开、工具调用可完成；触发一次 token 失效/上游错误确认以错误提示而非助手对话呈现。**这是当前最大的未核实边界**；不得用真实凭据产生非必要请求，冒烟只做一次最小流式调用。
+- 在真实 DSH 宿主的模型选择器与模型管理卡片上做一次冒烟检查：模型页出现 DuMate，点击「更多设置」打开账号池弹窗；点「添加账号」能在浏览器弹窗完成百度账号登录并自动入池、仅显示昵称；选择手动/自动调度与活跃账号并保存；模型选择器出现 DuMate 分组与已启用模型；用一次带工具的会话确认思考与正文分开、工具调用可完成；触发一次 token 失效/上游错误确认以错误提示而非助手对话呈现。`1.0.0` 已由用户在真实 DSH 宿主按同一清单实测通过，上述各项均跑通；每次发版仍须重跑该冒烟，不得用真实凭据产生非必要请求，冒烟只做一次最小流式调用。
 - 若发现溯源遗漏，先补 `THIRD_PARTY_NOTICES.md` 与双语 README，再发修订版，不静默修补已发布的包。
 
 ## 7. 探针与凭据安全（每次发布都适用）
