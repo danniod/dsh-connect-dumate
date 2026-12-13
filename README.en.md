@@ -1,6 +1,6 @@
 # dsh-connect-dumate
 
-> Connect DeepSeek Harness (DSH) to **DuMate (Baidu Dazi)** cloud models. Since `0.3.0` this is a **cloud account-pool single mode**: no local DuMate desktop app and no standalone gateway configuration.
+> Connect DeepSeek Harness (DSH) to **DuMate (Baidu Dazi)** cloud models. Since `0.3.0` this is a **cloud account-pool single mode**: no local DuMate desktop app and no standalone gateway configuration. From `1.0.0` it targets **DSH 0.3.0** (`engines.dsh ^0.3.0-rc.1`, peer `>=0.3.0-rc.1 <0.4.0-0`, React 19).
 
 ## Cloud account pool
 
@@ -31,8 +31,8 @@ Check-in and drawing are now fully decoupled: each account has separate **Check 
 
 A DSH connector plugin that exposes DuMate cloud models to the DSH model picker, with an account-pool page and a per-model local context budget.
 
-- **IMPLEMENTED**: 20 files under `src/`, 18 test files (216 cases), a `tsdown` build producing `lib/`, a verified `npm pack --dry-run` manifest, and 4 read-only probes. `0.3.0` ships the cloud account pool (browser login, cookie persistence, per-account token exchange, manual/auto scheduling); `0.3.1` adds per-account points balance/history queries, opt-in daily check-in; `0.3.3` adds a persisted points/expiry cache, tabbed ledger search and a check-in CSRF fix; `0.3.4` adds non-chat catalogue filtering and two-channel auto-model folding (per-channel tiers, three text tiers of which two are membership); `0.3.5` adds a per-account opt-in daily automatic draw independent from check-in; `0.3.6` rounds the balance and expiring balance to whole points, re-queries them whenever the settings page opens, and renames **Refresh catalog** to **Refresh from DuMate** (now reading the live cloud catalogue).
-- **Real-host verification boundary**: `0.1.0` was installed into a local DSH Desktop host and HMR-activated; `0.1.1`–`0.2.5` were local-desktop / Web / gateway era releases and **none was re-tested on a real host**. `0.3.0`, the `0.3.1`–`0.3.3` points/check-in work, the `0.3.4` auto-model folding, the `0.3.5` automatic draw and the `0.3.6` rounding/on-open refresh are covered by typecheck, 216 offline unit tests and the tsdown build; real host assembly is still unverified — verify with the Usage section after installing.
+- **IMPLEMENTED**: 20 files under `src/`, 18 test files (216 cases), a `tsdown` build producing `lib/`, a verified `npm pack --dry-run` manifest, and 4 read-only probes. `0.3.0` ships the cloud account pool (browser login, cookie persistence, per-account token exchange, manual/auto scheduling); `0.3.1` adds per-account points balance/history queries, opt-in daily check-in; `0.3.3` adds a persisted points/expiry cache, tabbed ledger search and a check-in CSRF fix; `0.3.4` adds non-chat catalogue filtering and two-channel auto-model folding (per-channel tiers, three text tiers of which two are membership); `0.3.5` adds a per-account opt-in daily automatic draw independent from check-in; `0.3.6` rounds the balance and expiring balance to whole points, re-queries them whenever the settings page opens, and renames **Refresh catalog** to **Refresh from DuMate** (now reading the live cloud catalogue); `1.0.0` adapts to DSH 0.3.0 — peers narrowed to `>=0.3.0-rc.1 <0.4.0-0`, React 19, and the `@deepseek-ai/dsh-client-ui-settings-plugins` injection removed in DSH 0.3.0 is dropped.
+- **Real-host verification boundary**: `0.1.0` was installed into a local DSH Desktop host and HMR-activated; `0.1.1`–`0.2.5` were local-desktop / Web / gateway era releases and **none was re-tested on a real host**. `0.3.0`, the `0.3.1`–`0.3.3` points/check-in work, the `0.3.4` auto-model folding, the `0.3.5` automatic draw and the `0.3.6` rounding/on-open refresh are covered by typecheck, 216 offline unit tests and the tsdown build; the DSH 0.3.0 compatibility of `1.0.0` is covered by typecheck under 0.3.0-rc.1 dependencies, 216 offline unit tests, the tsdown build and the `npm pack` manifest. Real host assembly is still unverified — verify with the Usage section after installing.
 - **IMPLEMENTED (protocol)**: `src/provider.ts` maps `reasoning_content` / `reasoning` / `reasoning_text` to a separate `reasoning` block and `content` to a `text` block, forwards `tools`, `assistant.tool_calls` and `tool.tool_call_id`, merges fragmented `delta.tool_calls` into SDK `tool-call` blocks, maps `finish_reason` to `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`, and emits usage before the terminal finish. Missing accounts, expired tokens and upstream HTTP errors are reported as a standard `finish {kind:"error"|"aborted", failure}` instead of disguised assistant text.
 - **PLANNED / NOT IMPLEMENTED**: real-host verification of multimodal behaviour, auto-continue, DSML and CLI. The multi-model catalogue and per-channel auto models are implemented (offline unit tests plus the build); the image-input declaration for `dm-auto-model/mm` comes from the desktop `modalities` field and, like every other model, is not yet re-tested on a real host. Unverified capabilities are never claimed as verified.
 
@@ -63,10 +63,10 @@ A DSH connector plugin that exposes DuMate cloud models to the DSH model picker,
 
 ## Install & build
 
-- Environment: Node `^22.19.0 || >=24.0.0` (tested locally on v26.13.0); host-side peers come from DSH.
+- Environment: Node `^22.19.0 || >=24.0.0` (tested locally on v26.13.0); **DSH `^0.3.0-rc.1`** (`engines.dsh`, peer `>=0.3.0-rc.1 <0.4.0-0`, tested locally on 0.3.0-rc.1); host-side peers come from DSH.
 - Local development: `pnpm install` → `npm run typecheck` → `npm test` → `npm run build` → `npm pack --dry-run --json`. The repo is managed with pnpm (`pnpm-lock.yaml` is tracked); install dependencies with `pnpm install --frozen-lockfile`.
 - `npm run build` produces `lib/index.js`, `lib/index.d.ts`, `lib/client.js`; `lib/` is git-ignored but included by `files`.
-- As requested, the plugin is **packaged only in the project directory** and installed by the user; it never writes to host / profile directories. Real-host re-testing of `0.3.0` is pending — verify with the Usage section after installing.
+- As requested, the plugin is **packaged only in the project directory** and installed by the user; it never writes to host / profile directories. The DSH 0.3.0 compatibility of `1.0.0` is covered by typecheck under 0.3.0-rc.1 dependencies, 216 unit tests and the build; real host assembly is still pending — verify with the Usage section after installing.
 
 ## Configuration
 
@@ -89,7 +89,7 @@ A DSH connector plugin that exposes DuMate cloud models to the DSH model picker,
 
 ## Usage
 
-Install the plugin → open **Settings → Models → DuMate → More settings** → Accounts tab → **Add account** → complete Baidu sign-in in the browser popup → the plugin captures the cookie, adds the account and shows the nickname → choose **Manual pick / Auto rotate** and the active account → Save. The DSH model picker shows a DuMate group; pick an enabled model to chat. The first inference verifies the token against the cloud. Accounts can be disabled / removed; the auto-refresh interval is adjusted on the Capabilities tab (default 60s; off/15/30/60/300). The Diagnostics tab shows read-only cloud connection state. **`0.3.0` has not been re-tested on a real host**: the account pool, token exchange and cloud streaming are covered by offline unit tests; the real login popup and real chat sessions still need verification after install. No host directories are written and no real chat completion is initiated.
+Install the plugin → open **Settings → Models → DuMate → More settings** → Accounts tab → **Add account** → complete Baidu sign-in in the browser popup → the plugin captures the cookie, adds the account and shows the nickname → choose **Manual pick / Auto rotate** and the active account → Save. The DSH model picker shows a DuMate group; pick an enabled model to chat. The first inference verifies the token against the cloud. Accounts can be disabled / removed; the auto-refresh interval is adjusted on the Capabilities tab (default 60s; off/15/30/60/300). The Diagnostics tab shows read-only cloud connection state. **`1.0.0` has not been re-tested on a real host**: the account pool, token exchange and cloud streaming are covered by offline unit tests; the real login popup and real chat sessions still need verification after install. No host directories are written and no real chat completion is initiated.
 
 ## Read-only probes (implemented)
 
@@ -135,7 +135,7 @@ Common contract: **GET only**, **never prints tokens or credentials**, **never c
 │   ├── model-card.tsx      credentials.ts     native-modality.ts
 │   ├── model-style.ts      points-api.ts
 │   ├── points-service.ts
-├── tests/                  17 *.test.ts files
+├── tests/                  18 *.test.ts files
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
 ├── lib/                    build output (git-ignored)
@@ -168,8 +168,8 @@ This project builds on the following open-source work, split into two categories
 
 ## Third-party open-source dependencies
 
-- Runtime: `playwright-core` (built-in login in `src/login-service.ts`, installed with the npm package), `@deepseek-ai/dsh-llm`, `@deepseek-ai/schemastery` (imported by `src/index.ts` / `src/provider.ts`), `react` (`src/model-card.tsx`); plus host peers `@deepseek-ai/cordis`, `@deepseek-ai/dsh-host-webserver` (optional), `@deepseek-ai/dsh-llm-pi-ai`, `@earendil-works/pi-ai`.
-- Development/build: `typescript` 5.9.3, `tsdown` 0.22.2, `vitest` 4.1.8, `@types/node` 22.20.0, `@types/react` 18.3.31, plus the exact local peer versions for typecheck/test.
+- Runtime: `playwright-core` (built-in login in `src/login-service.ts`, installed with the npm package), `@deepseek-ai/dsh-llm`, `@deepseek-ai/schemastery` (imported by `src/index.ts` / `src/provider.ts`), `react` 19 (`src/model-card.tsx`); plus host peers `@deepseek-ai/cordis`, `@deepseek-ai/dsh-host-webserver` (optional), `@deepseek-ai/dsh-llm-pi-ai`, `@earendil-works/pi-ai`.
+- Development/build: `typescript` 5.9.3, `tsdown` 0.22.2, `vitest` 4.1.8, `@types/node` 22.20.0, `@types/react` 19.3.3; typecheck/test use versions matching DSH 0.3.0 — `@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-llm-pi-ai` / `@deepseek-ai/dsh-host-webserver` 0.3.0-rc.1, `@deepseek-ai/cordis` 4.2.0, `@deepseek-ai/schemastery` 3.20.0, `@earendil-works/pi-ai` 1.9.0, `react` 19.3.1.
 - The 4 probes use only Node built-ins. Each dependency carries its own licence through its npm package; references and licences are consolidated in `THIRD_PARTY_NOTICES.md`.
 
 ## Licence

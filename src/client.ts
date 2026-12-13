@@ -4,6 +4,7 @@
  * 改动了什么：只保留模型管理卡片所需的最小装配；文案改为精简模型行与本地 DSH 上下文预算的中英双语键；
  *             inject 只声明浏览器运行时服务名 slots / locale（不是 npm 包名），否则整个 client 模块会一直 pending、设置页不注册；
  *             keyed 插槽的行 id 一律取独立的 CORDIS_ROW_ID（row key 按宿主约定写成 id#id），不复用其它插件条目；
+ *             0.3.0 起不传 priority（由浏览器端 facade 自动分配，传入也会被覆盖）；
  *             卡片失败被局部捕获且不影响 host provider；未声明服务用 ctx.get(name) 安全读取。
  */
 import { LOCALE_NAMESPACE, CORDIS_ROW_ID } from "./contract";
@@ -49,7 +50,7 @@ export function apply(ctx: MinimalContext): void {
     const injectProps = () => (settingsScope === undefined ? { t } : { t, settingsScope });
     const registerCard = (slotName: string, key: string): void => {
       ctx.slots.inject(slotName, () => ctx.slots.register(
-        { name: slotName, key, priority: 30, inject: injectProps },
+        { name: slotName, key, inject: injectProps },
         DumateModelCard,
       ));
     };

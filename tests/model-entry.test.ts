@@ -8,6 +8,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DumateModelEntry } from "../src/model-entry";
 import { DumateModelCard } from "../src/model-card";
 
+interface ActionChild { props: { onClick: () => void } }
+interface HeaderChild { props: { children: ActionChild } }
+interface ContentChild { type: unknown; props: { openRevision: number } }
+interface DialogChild { props: { children: [HeaderChild, ContentChild] } }
+
 afterEach(() => vi.restoreAllMocks());
 
 it("opens the complete card lazily, keeps it mounted and re-arms the refresh on every open", () => {
@@ -19,7 +24,8 @@ it("opens the complete card lazily, keeps it mounted and re-arms the refresh on 
   }]);
   const props = { t: (key: string) => key, settingsScope: { getSnapshot: () => ({}), subscribe: () => () => {} } };
   const render = () => {
-    const [, trigger, dialog] = DumateModelEntry(props).props.children;
+    const entry = DumateModelEntry(props) as React.ReactElement<{ children: [unknown, ActionChild, DialogChild] }>;
+    const [, trigger, dialog] = entry.props.children;
     const [header, content] = dialog.props.children;
     return { trigger, close: header.props.children, content };
   };

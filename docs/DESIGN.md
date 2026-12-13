@@ -1,6 +1,6 @@
 # 设计事实与边界（DESIGN）
 
-> 状态：`0.3.5` 云端账号池单模式 + 积分/签到/抽奖（含积分落盘缓存与流水分 tab 检索）+ 自动模型两通道条目与按通道档位；`0.1.0`–`0.2.5` 的本机桌面端自动同步 / Web 直连 / 独立网关模式均已被 `0.3.0` 删除，仅保留其历史记录与本文件的既有实测证据；积分/签到/抽奖在 `0.3.1` 重新实现（按账号查询余额与流水、opt-in 自动签到、免费抽奖防重复）；`0.3.5` 增加与签到独立的 opt-in 每日自动抽奖调度；`0.3.6` 把积分余额与即将过期余额四舍五入到整数（落盘快照同口径），并在每次打开设置页时主动向宿主重查最新数据；同时把「刷新目录」改为「从 DuMate 刷新」，点击后由宿主重取云端实时模型目录；模型目录只来自云端网关，删除本机桌面 profile 检测（`src/desktop-catalog.ts`）；换票区分「登录态失效」与「暂时不可用」，失效时账号行提示重新登录并提供一键重登。签到与抽奖已彻底解耦：两条独立流程、两个独立持久化目录、两条独立路由与独立按钮；自动签到与自动抽奖是两条独立调度、互不调用，均逐账号 opt-in。真实宿主复测仍未完成，如实标注。
+> 状态：`1.0.0` 适配 DSH 0.3.0（`engines.dsh ^0.3.0-rc.1`、peer `>=0.3.0-rc.1 <0.4.0-0`、React 19，并移除 DSH 0.3.0 已废弃的 `@deepseek-ai/dsh-client-ui-settings-plugins` 注入）；`0.3.5` 云端账号池单模式 + 积分/签到/抽奖（含积分落盘缓存与流水分 tab 检索）+ 自动模型两通道条目与按通道档位；`0.1.0`–`0.2.5` 的本机桌面端自动同步 / Web 直连 / 独立网关模式均已被 `0.3.0` 删除，仅保留其历史记录与本文件的既有实测证据；积分/签到/抽奖在 `0.3.1` 重新实现（按账号查询余额与流水、opt-in 自动签到、免费抽奖防重复）；`0.3.5` 增加与签到独立的 opt-in 每日自动抽奖调度；`0.3.6` 把积分余额与即将过期余额四舍五入到整数（落盘快照同口径），并在每次打开设置页时主动向宿主重查最新数据；同时把「刷新目录」改为「从 DuMate 刷新」，点击后由宿主重取云端实时模型目录；模型目录只来自云端网关，删除本机桌面 profile 检测（`src/desktop-catalog.ts`）；换票区分「登录态失效」与「暂时不可用」，失效时账号行提示重新登录并提供一键重登。签到与抽奖已彻底解耦：两条独立流程、两个独立持久化目录、两条独立路由与独立按钮；自动签到与自动抽奖是两条独立调度、互不调用，均逐账号 opt-in。真实宿主复测仍未完成，如实标注；`1.0.0` 的 DSH 0.3.0 兼容由 0.3.0-rc.1 依赖下的 typecheck、216 个离线单测、tsdown 构建与 `npm pack` 清单覆盖。
 
 ## 1. 目标
 
@@ -90,7 +90,7 @@
 | `scripts/probe-*.mjs`（4 个） | `dumate2api`（MIT）间接佐证；`dsh-dumate-connect`（MIT, Corrine Hu） | 上游目录/积分/凭据/回环端点形态 | 只发 GET、不打印凭据、不写盘、输出脱敏 | 已落地 |
 | `tsdown.config.ts` / `vitest.config.ts` | 无第三方参考实现 | 无 | node 入口产出 `lib/index.js` + dts、client 入口 CJS 包装；测试仅收集 `tests/**/*.test.ts` | 已落地 |
 | `cordis.patch.yml` | `dsh-connect-trae`、`dsh-connect-workbuddy`（MIT, LaoDing） | 最小 `insert` 装配形态 | 只声明本项目独立 id / name（`CORDIS_ROW_ID`） | 已落地 |
-| `package.json` / `tsconfig.json` | `dsh-connect-workbuddy`、`dsh-connect-doubao`（均为 MIT） | peer 范围、`files` 白名单与 `dsh.bundle.patch` / `dsh.client.inject` 字段形态 | 改为本项目 deps（含 `playwright-core`）与路径；JSON 不支持注释，三字段由本表登记 | 已落地 |
+| `package.json` / `tsconfig.json` | `dsh-connect-workbuddy`、`dsh-connect-doubao`（均为 MIT） | peer 范围、`engines.dsh`、`files` 白名单与 `dsh.bundle.patch` / `dsh.client.inject` 字段形态 | 改为本项目 deps（含 `playwright-core`）与路径；JSON 不支持注释，三字段由本表登记 | 已落地 |
 | `LICENSE` / `THIRD_PARTY_NOTICES.md` / `README.md` / `README.en.md` / `RELEASING.md` / `docs/DESIGN.md` | 版式参照 `dsh-connect-workbuddy`（MIT, LaoDing）；概念链 5 项 | 五节式声明、两类致谢、Apache-2.0 §4 四项、发布核对条目、§5.3 三字段 | 内容按本项目 8 项参考与脱敏实测重写；版权 `Copyright (c) 2026 dannio` | 已落地 |
 
 > 归属口径：原 5 项概念溯源链保持不变；`dsh-connect-workbuddy`、`corrinehu/dsh-workbuddy-connect`、`dsh-connect-doubao` 是实现参照，登记于 `THIRD_PARTY_NOTICES.md` §2。dumate2api 的 `src/login-browser.js` 与 `src/accounts.js` 在 `0.3.0` 被新增借鉴，`src/dumate-web.js` 在 `0.3.1` 被积分接口借鉴，均已登记在 `THIRD_PARTY_NOTICES.md` §2 与双语 README 致谢。
@@ -100,7 +100,7 @@
 1. **未核实链接**：`dsh-dumate-connect` 与 `corrinehu/dsh-workbuddy-connect` 仓库实测 404，任何文档不得给出猜测 URL。
 2. **截断的实证**：本机回环端点第 4 项结论缺失，标「待补充实证」，不靠推断补齐。
 3. **Cookie 明文落盘**：与 dumate2api 同口径（mode 0600），风险由设置文件权限与宿主 API 回显闸门承担；任何日志/文档/探针输出不得出现原始 Cookie、`uin`、昵称或 token。
-4. **真实宿主复测未完成**：typecheck / 216 单测 / 构建 / pack 清单已通过，但 `0.3.0` 的浏览器登录弹窗、真实换票与真实会话均未在宿主复测；不写宿主目录、不发起真实 chat completion。
+4. **真实宿主复测未完成**：typecheck / 216 单测 / 构建 / pack 清单已通过，但 `0.3.0` 的浏览器登录弹窗、真实换票与真实会话均未在宿主复测；`1.0.0` 的 DSH 0.3.0 兼容由 0.3.0-rc.1 依赖下的 typecheck、216 单测、构建与 pack 清单覆盖，真实宿主装配同样未复测；不写宿主目录、不发起真实 chat completion。
 5. **未实现不写成现状**：多模态能力的真实宿主复测、自动续跑、DSML、CLI 一律标「规划中／未实现」；云端账号池、浏览器登录、思考/输出分离与工具调用已实现；多模型目录与按通道档位的自动模型已实现并由离线单测 + 构建覆盖，但 `dm-auto-model/mm` 的图片输入声明仍来自桌面 `modalities`，未在真实宿主复测。
 6. **Apache-2.0 边界**：本项目不复制、不修改 `dsh-codex-connect` 源码；若将来引入，先更新 `THIRD_PARTY_NOTICES.md` §3。
 7. **playwright-core**：内置登录复用系统浏览器；无显示环境返回 `no-display` 。`playwright-core` 为 npm 依赖，其许可证随 npm 包携带。

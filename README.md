@@ -1,6 +1,6 @@
 # dsh-connect-dumate
 
-> 让 DeepSeek Harness（DSH）使用 **DuMate（百度搭子）** 云端模型。`0.3.0` 起为**云端账号池单模式**：不再依赖本机 DuMate 桌面端，也不再提供独立网关配置。
+> 让 DeepSeek Harness（DSH）使用 **DuMate（百度搭子）** 云端模型。`0.3.0` 起为**云端账号池单模式**：不再依赖本机 DuMate 桌面端，也不再提供独立网关配置。`1.0.0` 起适配 **DSH 0.3.0**（`engines.dsh ^0.3.0-rc.1`，peer `>=0.3.0-rc.1 <0.4.0-0`，React 19）。
 
 ## 云端账号池
 
@@ -31,8 +31,8 @@
 
 本项目是一个 DSH 连接插件：把 DuMate 云端模型接入 DSH 的模型选择器；账号页维护云端账号池，模型卡片展示桌面目录中的模型与本地上下文预算。
 
-- **已实现**：`src/` 下 20 个源文件、18 个测试文件（216 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询与 opt-in 自动签到，`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 检索与签到 CSRF 修复，`0.3.4` 增加模型目录非对话条目过滤与自动模型两通道折叠（按通道档位、文本三档含两档会员），`0.3.5` 增加与签到独立的逐账号 opt-in 每日自动抽奖；签到与抽奖已拆分为各自独立的流程、路由与防重复记录，并提供独立「立即抽奖」按钮；`0.3.6` 积分余额与即将过期余额取整、打开设置页时主动重查最新数据，并把「刷新目录」改为「从 DuMate 刷新」（改读云端实时模型目录）。
-- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池、`0.3.1`–`0.3.3` 积分签到、`0.3.4` 自动模型折叠、`0.3.5` 自动抽奖与 `0.3.6` 积分取整/开页重查由 typecheck、216 个离线单测与 tsdown 构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
+- **已实现**：`src/` 下 20 个源文件、18 个测试文件（216 个用例）、`tsdown` 构建产出 `lib/`、`npm pack --dry-run` 随包清单、4 个只读探针；`0.3.0` 落地云端账号池（浏览器登录、Cookie 落盘、按账号换票、手动/自动调度），`0.3.1` 增加按账号积分余额/流水查询与 opt-in 自动签到，`0.3.3` 增加积分余额与即将过期积分落盘缓存、流水分 tab 检索与签到 CSRF 修复，`0.3.4` 增加模型目录非对话条目过滤与自动模型两通道折叠（按通道档位、文本三档含两档会员），`0.3.5` 增加与签到独立的逐账号 opt-in 每日自动抽奖；签到与抽奖已拆分为各自独立的流程、路由与防重复记录，并提供独立「立即抽奖」按钮；`0.3.6` 积分余额与即将过期余额取整、打开设置页时主动重查最新数据，并把「刷新目录」改为「从 DuMate 刷新」（改读云端实时模型目录）；`1.0.0` 适配 DSH 0.3.0：peer 收窄到 `>=0.3.0-rc.1 <0.4.0-0`、React 19，并移除 DSH 0.3.0 已废弃的 `@deepseek-ai/dsh-client-ui-settings-plugins` 注入。
+- **真实宿主验证与边界**：`0.1.0` 曾在本机 DSH Desktop 宿主装机、HMR 激活；`0.1.1`–`0.2.5` 均为本机桌面端自动同步 / Web / 网关时代的版本，**均未在真实宿主复测**。`0.3.0` 云端账号池、`0.3.1`–`0.3.3` 积分签到、`0.3.4` 自动模型折叠、`0.3.5` 自动抽奖与 `0.3.6` 积分取整/开页重查由 typecheck、216 个离线单测与 tsdown 构建覆盖；`1.0.0` 的 DSH 0.3.0 兼容由 0.3.0-rc.1 依赖下的 typecheck、216 个离线单测、tsdown 构建与 `npm pack` 清单覆盖。真实宿主装配仍未复测，安装后按「使用」一节复核。
 - **已实现（协议）**：`src/provider.ts` 把 `reasoning_content` / `reasoning` / `reasoning_text` 映射为独立 `reasoning` 块、把 `content` 映射为 `text` 块，转发 `tools`、`assistant.tool_calls` 与 `tool.tool_call_id`，并把分片 `delta.tool_calls` 合并为 SDK `tool-call` 块；`finish_reason` 分别映射 `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`，usage 在终止 finish 之前派发；缺账号 / token 失效 / 上游 HTTP 错误以标准 `finish {kind:"error"|"aborted", failure}` 上报，不伪装成助手正文。
 - **规划中／未实现**：多模态能力的真实宿主复测、自动续跑、DSML、CLI。多模型目录与按通道档位的自动模型已实现（离线单测 + 构建覆盖）；`dm-auto-model/mm` 的图片输入声明来自桌面目录的 `modalities`，与其它模型一样尚未在真实宿主复测。这些未复测能力不宣称已验证。
 
@@ -63,10 +63,10 @@
 
 ## 安装与构建
 
-- 环境：Node `^22.19.0 || >=24.0.0`（本机实测 v26.13.0）；宿主侧由 DSH 提供 peer 依赖。
+- 环境：Node `^22.19.0 || >=24.0.0`（本机实测 v26.13.0）；**DSH `^0.3.0-rc.1`**（`engines.dsh`，peer `>=0.3.0-rc.1 <0.4.0-0`，本机实测 0.3.0-rc.1）；宿主侧由 DSH 提供 peer 依赖。
 - 本地开发：`pnpm install` → `npm run typecheck` → `npm test` → `npm run build` → `npm pack --dry-run --json`。仓库使用 pnpm 管理（`pnpm-lock.yaml` 已跟踪），安装依赖用 `pnpm install --frozen-lockfile`。
 - `npm run build` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`；`lib/` 被 `.gitignore` 忽略但被 `files` 收录。
-- 按用户要求**只打包到工程目录**，不写宿主 / profile 目录，由用户自行安装；`0.3.0` 真实宿主复测尚未完成，安装后按「使用」一节复核。
+- 按用户要求**只打包到工程目录**，不写宿主 / profile 目录，由用户自行安装；`1.0.0` 的 DSH 0.3.0 兼容由 0.3.0-rc.1 依赖下的 typecheck、216 个单测与构建覆盖，真实宿主装配仍未复测，安装后按「使用」一节复核。
 
 ## 配置
 
@@ -89,7 +89,7 @@
 
 ## 使用
 
-装入插件 → 打开「设置 → 模型 → DuMate → 更多设置」→ 账号 tab 点「添加账号」→ 在浏览器弹窗完成百度账号登录 → 插件自动抓取 Cookie 入池并显示昵称 → 选择「手动选号 / 自动轮询」并指定活跃账号 → 保存。DSH 模型选择器出现 DuMate 分组，选择已启用的模型开始对话；首次推理由云端验证 token。账号 tab 可停用 / 删除账号；自动轮询间隔在能力 tab 调整（默认 60 秒，可选关闭/15/30/60/300 秒）。诊断 tab 查看只读云端连接状态。**`0.3.0` 尚未在真实宿主复测**：账号池、换票与云端流式由离线单测覆盖，真实登录弹窗与真实会话仍待安装后复核；不写宿主目录，也不发起真实 chat completion。
+装入插件 → 打开「设置 → 模型 → DuMate → 更多设置」→ 账号 tab 点「添加账号」→ 在浏览器弹窗完成百度账号登录 → 插件自动抓取 Cookie 入池并显示昵称 → 选择「手动选号 / 自动轮询」并指定活跃账号 → 保存。DSH 模型选择器出现 DuMate 分组，选择已启用的模型开始对话；首次推理由云端验证 token。账号 tab 可停用 / 删除账号；自动轮询间隔在能力 tab 调整（默认 60 秒，可选关闭/15/30/60/300 秒）。诊断 tab 查看只读云端连接状态。**`1.0.0` 尚未在真实宿主复测**：账号池、换票与云端流式由离线单测覆盖，真实登录弹窗与真实会话仍待安装后复核；不写宿主目录，也不发起真实 chat completion。
 
 ## 只读探针（已实现）
 
@@ -135,7 +135,7 @@
 │   ├── model-card.tsx      credentials.ts     native-modality.ts
 │   ├── model-style.ts      points-api.ts
 │   ├── points-service.ts
-├── tests/                  17 个 *.test.ts
+├── tests/                  18 个 *.test.ts
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
 ├── lib/                    构建产物（被 .gitignore 忽略）
@@ -168,8 +168,8 @@
 
 ## 第三方开源依赖
 
-- 运行时：`playwright-core`（`src/login-service.ts` 内置登录，依赖随 npm 包安装）、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery`（`src/index.ts` / `src/provider.ts` 实际 import）、`react`（`src/model-card.tsx`）；另声明 `@deepseek-ai/cordis`、`@deepseek-ai/dsh-host-webserver`（optional）、`@deepseek-ai/dsh-llm-pi-ai`、`@earendil-works/pi-ai` 为宿主 peer。
-- 开发/构建：`typescript` 5.9.3、`tsdown` 0.22.2、`vitest` 4.1.8、`@types/node` 22.20.0、`@types/react` 18.3.31，以及上述 peer 的精确本机版本用于 typecheck/test。
+- 运行时：`playwright-core`（`src/login-service.ts` 内置登录，依赖随 npm 包安装）、`@deepseek-ai/dsh-llm`、`@deepseek-ai/schemastery`（`src/index.ts` / `src/provider.ts` 实际 import）、`react` 19（`src/model-card.tsx`）；另声明 `@deepseek-ai/cordis`、`@deepseek-ai/dsh-host-webserver`（optional）、`@deepseek-ai/dsh-llm-pi-ai`、`@earendil-works/pi-ai` 为宿主 peer。
+- 开发/构建：`typescript` 5.9.3、`tsdown` 0.22.2、`vitest` 4.1.8、`@types/node` 22.20.0、`@types/react` 19.3.3；typecheck/test 使用与 DSH 0.3.0 一致的精确版本：`@deepseek-ai/dsh-llm` / `@deepseek-ai/dsh-llm-pi-ai` / `@deepseek-ai/dsh-host-webserver` 0.3.0-rc.1、`@deepseek-ai/cordis` 4.2.0、`@deepseek-ai/schemastery` 3.20.0、`@earendil-works/pi-ai` 1.9.0、`react` 19.3.1。
 - 4 个探针只用 Node 内置模块，无第三方依赖。各依赖的许可证随其自身 npm 包携带；参考项目与许可证统一见 `THIRD_PARTY_NOTICES.md`。
 
 ## 许可证
