@@ -166,9 +166,9 @@ describe("auto model folding", () => {
       reasoningTiers: ["L0", "L1", "L2"], reasoning: true,
       multimodalFlag: false, autoGroup: "text",
     });
-    // 多模态三档无差异，只公布一档，因此不声称支持推理等级。
+    // 多模态同样公布三档，会话可逐次选档。
     expect(groups[1]).toMatchObject({
-      reasoningTiers: ["L0"], reasoning: false, multimodalFlag: true, autoGroup: "mm",
+      reasoningTiers: ["L0", "L1", "L2"], reasoning: true, multimodalFlag: true, autoGroup: "mm",
     });
   });
 

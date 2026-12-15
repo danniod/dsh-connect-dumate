@@ -137,8 +137,8 @@ describe("auto levels are tracked per channel", () => {
     expect(text.autoLevels).toEqual({ text: "L2", mm: "L0" });
     expect(text.dirty).toBe(true);
     const both = setAutoLevel(text, "mm", "L1");
-    // mm 只有 L0，L1 被收敛掉，另一通道的值不受影响。
-    expect(both.autoLevels).toEqual({ text: "L2", mm: "L0" });
+    // 两个通道独立记档，编辑 mm 不影响 text。
+    expect(both.autoLevels).toEqual({ text: "L2", mm: "L1" });
   });
 
   it("saves and discards both channels together", () => {
@@ -150,8 +150,8 @@ describe("auto levels are tracked per channel", () => {
     expect(discardCard(edited).autoLevels).toEqual({ text: "L1", mm: "L0" });
   });
 
-  it("coerces an out-of-channel level on construction instead of trusting the file", () => {
-    const state = initialCardState([], {}, { text: "L2", mm: "L2" });
+  it("coerces an illegal level on construction instead of trusting the file", () => {
+    const state = initialCardState([], {}, { text: "L2", mm: "L9" as never });
     expect(state.autoLevels).toEqual({ text: "L2", mm: "L0" });
   });
 });

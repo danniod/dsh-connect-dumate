@@ -672,13 +672,13 @@ describe("auto model panel", () => {
         { ...model("dm-auto-model/text", "自动 · 文本", 1000000), auto: null, autoGroup: "text",
           reasoningTiers: ["L0", "L1", "L2"], reasoning: true, multimodalFlag: false },
         { ...model("dm-auto-model/mm", "自动 · 多模态", 1000000), auto: null, autoGroup: "mm",
-          reasoningTiers: ["L0"], reasoning: false, multimodalFlag: true },
+          reasoningTiers: ["L0", "L1", "L2"], reasoning: true, multimodalFlag: true },
         ...children,
       ],
     };
   }
 
-  it("renders one row per channel and only the tiers that channel really has", () => {
+  it("renders one row per channel with all three tiers", () => {
     H.clearStates(); H.reset();
     H.states[2] = catalogWithAuto();
     const nodes = walk(DumateModelCard({ t }));
@@ -688,15 +688,13 @@ describe("auto model panel", () => {
     const heads = blocks.map((b) => walk(b.props.children).find((n) => n.props?.className === "dm-auto-track-head")!);
     expect(heads.map((h) => walk(h.props.children).find((n) => n.type === "code")!.props.children))
       .toEqual(["dm-auto-model/text", "dm-auto-model/mm"]);
-    // 文本三档 + 多模态单档（不画档位按钮，只给说明）。
-    const textButtons = walk(blocks[0].props.children).filter((n) => n.props?.className?.includes("dm-auto-option"));
     const label = (parts: unknown[]): string => parts.flat(Infinity).filter((p) => p !== "").join("");
-    expect(textButtons.map((n) => label(n.props.children))).toEqual([
-      "Standard", "Turbo · " + zh.autoVip, "Ultra · " + zh.autoVip,
-    ]);
-    const mmButtons = walk(blocks[1].props.children).filter((n) => n.props?.className?.includes("dm-auto-option"));
-    expect(mmButtons).toHaveLength(0);
-    expect(walk(blocks[1].props.children).some((n) => n.props?.children === zh.autoFixedLevel)).toBe(true);
+    for (const block of blocks) {
+      const buttons = walk(block.props.children).filter((n) => n.props?.className?.includes("dm-auto-option"));
+      expect(buttons.map((n) => label(n.props.children))).toEqual([
+        "Standard", "Turbo · " + zh.autoVip, "Ultra · " + zh.autoVip,
+      ]);
+    }
   });
 
   it("does not render the panel when the catalog has no auto entry", () => {

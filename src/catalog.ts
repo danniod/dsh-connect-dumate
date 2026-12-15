@@ -112,7 +112,8 @@ export const MODEL_LIMIT = 200;
 
 /**
  * 「自动」合成条目：每个通道折叠成一个可选模型，选择器只见到 dm-auto-model/text 与
- * dm-auto-model/mm 两个 id。窗口/输出上限取该通道各档最大值；能否收图按真实子档取并集
+ * dm-auto-model/mm 两个 id。窗口/输出上限取该通道各档最大值；两个通道都公布 L0/L1/L2
+ * 三档推理等级，由会话按需选档；能否收图按真实子档取并集
  * （mm 的六档 input 都含 image，text 通道实际也声明了 image，但只有 mm 条目对外声明可收图）。
  */
 export function autoGroupModels(models: readonly DumateModel[]): readonly DumateModel[] {

@@ -34,8 +34,9 @@ export const CONTEXT_BUDGETS_FIELD = "contextBudgets";
  * 自动模型：上游目录里是 dm-auto-model/{text,mm}.{L0,L1,L2} 六个真实 id。
  * 六个真实 id 折叠成两个宿主可见条目——「自动 · 文本」和「自动 · 多模态」：
  * 通道（能否收图）本来就是模型能力的差异，应当选在模型层；
- * 「推理等级」行只承载该通道真实存在的推理档位，text 三档（Standard/Turbo/Ultra），
- * mm 三档在云端目录里逐字段完全相同，因此只公布一项（无差异不给假选项）。
+ * 两个通道都公布云端真实存在的 L0/L1/L2 三档（Standard/Turbo/Ultra，
+ * 后两档为会员档）；虽然 mm 三档的目录字段相同，用户已确认要能逐会话选档，
+ * 故不再收敛为单档。两个条目各自默认 L0，档位分别记在设置里。
  */
 export const AUTO_MODEL_ID = "dm-auto-model";
 export const AUTO_MODEL_FIELD = "autoLevels";
@@ -97,13 +98,12 @@ export function autoTrackOfGroupId(id: string): AutoModelTrack | null {
   return (AUTO_MODEL_TRACKS as readonly string[]).includes(track) && isAutoGroupId(id)
     ? track as AutoModelTrack : null;
 }
-/** 某个通道真实存在的推理档位；mm 三档无差异，只公布 L0。 */
+/** 某个通道真实存在的推理档位：text 与 mm 都公布云端真实存在的三档。 */
 export function autoLevelsOf(track: AutoModelTrack): readonly AutoModelLevel[] {
-  return track === "mm" ? ["L0"] : AUTO_MODEL_LEVELS;
+  return AUTO_MODEL_LEVELS;
 }
-/** 该通道的推理等级行显示名；mm 单档给中性名，不假装是档位。 */
+/** 推理等级行显示名；L1/L2 标注会员专享，两个通道口径一致。 */
 export function autoLevelName(track: AutoModelTrack, level: AutoModelLevel): string {
-  if (track === "mm") return "默认";
   const vip = (AUTO_MODEL_VIP_LEVELS as readonly AutoModelLevel[]).includes(level) ? "（会员）" : "";
   return AUTO_MODEL_LEVEL_LABELS[level] + vip;
 }
@@ -276,7 +276,6 @@ export interface CardCopy {
   columnMaxContext: string;
   columnContextBudget: string;
   autoModelTitle: string;
-  autoFixedLevel: string;
   autoTrackText: string;
   autoTrackMm: string;
   autoVip: string;

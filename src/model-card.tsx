@@ -872,19 +872,16 @@ export function DumateModelCard(props: CardInjected): React.ReactElement {
                 <div className="dm-auto-track-head">
                   <code>{autoGroupIdOf(track)}</code>
                   <span>{track === "text" ? t("autoTrackText") : t("autoTrackMm")}</span>
-                  {levels.length < 2 ? <span className="dm-hint">{t("autoFixedLevel")}</span> : null}
                 </div>
-                {levels.length < 2 ? null : (
-                  <div className="dm-row">
-                    {levels.map((level) => (
-                      <button key={level} type="button"
-                        className={"dm-auto-option" + (current === level ? " dm-active" : "")}
-                        onClick={() => setState((p) => setAutoLevel(p, track, level))}>
-                        {AUTO_MODEL_LEVEL_LABELS[level]}{isVipLevel(level) ? " · " + t("autoVip") : ""}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <div className="dm-row">
+                  {levels.map((level) => (
+                    <button key={level} type="button"
+                      className={"dm-auto-option" + (current === level ? " dm-active" : "")}
+                      onClick={() => setState((p) => setAutoLevel(p, track, level))}>
+                      {AUTO_MODEL_LEVEL_LABELS[level]}{isVipLevel(level) ? " · " + t("autoVip") : ""}
+                    </button>
+                  ))}
+                </div>
               </div>
             );
           })}

@@ -30,7 +30,7 @@ function sseResponse(chunks: readonly string[]): Response {
   return { ok: true, status: 200, body } as unknown as Response;
 }
 
-/** mm/text 通道下的单档目录项：两档 input 都实测含 image，差别在 tool_result。 */
+/** mm/text 通道下的目录项：input 都实测含 image，差别在 tool_result 是否声明 image。 */
 function imageModel(track: "text" | "mm", level: "L0" | "L1" | "L2") {
   return {
     id: "dm-auto-model/" + track + "." + level,
@@ -182,15 +182,19 @@ describe("DuMate cloud adapter", () => {
       rawFieldKeys: [], auto: { track, level }, autoGroup: null,
     }))) as never);
 
-    // 纯文本通道：三档，默认取设置里的档位。
+    // 文本与多模态通道都公布三档，默认取各自在设置里的档位。
     const text = await adapter.resolveModel("dumate", "dm-auto-model/text");
     expect(text.reasoning?.efforts.map((effort) => String(effort.id))).toEqual(["L0", "L1", "L2"]);
     expect(text.reasoning?.efforts.map((effort) => effort.name)).toEqual([
       "Standard", "Turbo（会员）", "Ultra（会员）",
     ]);
     expect(String(text.reasoning?.defaultEffort)).toBe("L1");
-    // 多模态通道：三档在云端目录里逐字段相同，单档就不公布 reasoning，宿主不显示推理等级行。
-    expect((await adapter.resolveModel("dumate", "dm-auto-model/mm")).reasoning).toBeUndefined();
+    const mm = await adapter.resolveModel("dumate", "dm-auto-model/mm");
+    expect(mm.reasoning?.efforts.map((effort) => String(effort.id))).toEqual(["L0", "L1", "L2"]);
+    expect(mm.reasoning?.efforts.map((effort) => effort.name)).toEqual([
+      "Standard", "Turbo（会员）", "Ultra（会员）",
+    ]);
+    expect(String(mm.reasoning?.defaultEffort)).toBe("L0");
     // 真实子 id 不是自动条目：既不折叠也不带推理等级。
     expect((await adapter.resolveModel("dumate", "dm-auto-model/text.L0")).reasoning).toBeUndefined();
   });
@@ -215,13 +219,14 @@ describe("DuMate cloud adapter", () => {
       rawFieldKeys: [], auto: { track, level }, autoGroup: null,
     }))) as never);
 
+    // 多模态会话选 L2 时，真正把 mm.L2 发给上游。
     for await (const _chunk of adapter.stream(options({
       model: "dm-auto-model/mm",
-      reasoningEffort: "L0" as never,
+      reasoningEffort: "L2" as never,
     }))) { /* drain */ }
     // 无 effort 时用该通道在设置里的持久化档位。
     for await (const _chunk of adapter.stream(options({ model: "dm-auto-model/text" }))) { /* drain */ }
-    expect(calls).toEqual(["dm-auto-model/mm.L0", "dm-auto-model/text.L2"]);
+    expect(calls).toEqual(["dm-auto-model/mm.L2", "dm-auto-model/text.L2"]);
   });
 
   it("uploads a pasted image as a data URL and keeps the rest of the text parts", async () => {

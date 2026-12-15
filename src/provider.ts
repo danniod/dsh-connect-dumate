@@ -570,8 +570,8 @@ export class DumateAdapter extends LlmAdapter {
   }
 
   /**
-   * 两个「自动」条目（dm-auto-model/text 与 /mm）各自公布该通道真实存在的推理档位：
-   * text 给 Standard/Turbo/Ultra 三档，mm 三档在云端目录里逐字段相同，只给一项「默认」。
+   * 两个「自动」条目（dm-auto-model/text 与 /mm）都公布云端真实存在的推理档位：
+   * Standard/Turbo/Ultra 三档（L1/L2 为会员档），默认取该通道在设置里保存的档位。
    * 通道本身选在模型层，不再混进推理等级行。
    */
   async resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
@@ -595,8 +595,6 @@ export class DumateAdapter extends LlmAdapter {
     };
     if (track === null) return info;
     const levels = autoLevelsOf(track);
-    // 单档通道不公布 reasoning：宿主不渲染推理等级行，比渲染一个假档位更诚实。
-    if (levels.length < 2) return info;
     const current = levelOf(this.options.autoLevels?.(), track);
     return {
       ...info,

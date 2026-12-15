@@ -150,8 +150,8 @@ describe("auto model settings", () => {
     expect(readStoredSettings(path).autoLevels).toEqual({ text: "L2", mm: "L0" });
   });
 
-  it("converges the multimodal channel to its only real tier", () => {
-    expect(normaliseAutoLevels({ text: "L1", mm: "L2" })).toEqual({ text: "L1", mm: "L0" });
+  it("keeps any of the three tiers on both channels", () => {
+    expect(normaliseAutoLevels({ text: "L1", mm: "L2" })).toEqual({ text: "L1", mm: "L2" });
   });
 
   it("rejects the whole record when one channel is unknown", () => {
@@ -163,7 +163,7 @@ describe("auto model settings", () => {
 
   it("reads the 0.3.x {track, level} shape as the tier of that one channel", () => {
     expect(normaliseSettings({ [AUTO_MODEL_FIELD]: { track: "mm", level: "L1" } }).autoLevels)
-      .toEqual({ text: "L0", mm: "L0" });
+      .toEqual({ text: "L0", mm: "L1" });
     expect(normaliseSettings({ [AUTO_MODEL_FIELD]: { track: "text", level: "L2" } }).autoLevels)
       .toEqual({ text: "L2", mm: "L0" });
     expect(normaliseSettings({ [AUTO_MODEL_FIELD]: { track: "x", level: "L1" } }).autoLevels).toBeUndefined();
