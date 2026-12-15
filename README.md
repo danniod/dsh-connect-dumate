@@ -12,7 +12,7 @@
 - **积分查询**：余额与流水同样按 `dumate.baidu.com` → `console.bce.baidu.com` 顺序换域重试；旧域 `www.dumate.cn` 对部分积分接口只回空 body，已不再使用。
 - **调度模式**：设置页配置「手动选号 / 自动轮询」。手动模式固定使用活跃账号；自动模式从活跃账号起轮询可用账号。
 - **模型目录**：只来自云端网关 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（用账号池换到的模型 token 鉴权，本机实测 58 条），插件不再检测本机 DuMate 桌面应用、也不读其 `opencode.json`。宿主启动与每次重新发现模型时都会拉取；设置页「模型」tab 的**从 DuMate 刷新**按钮（POST `CATALOG_ROUTE`，带 `x-dsh-dumate-write` 头）强制重取。解析时按 id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，它需要用来折叠合成条目），只保留文本输出模型；取不到时保留上一次目录并回退 `model-text`，同时在设置页按原因如实提示（无可用账号 / 登录已失效 / 上游不可用）。目录不代表云端调用权限。
-- **自动模型**：云端目录里的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠成两个可选条目——`dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）；通道选在模型层，推理等级只给该通道真实存在的档位：文本三档 Standard / Turbo / Ultra（Turbo、Ultra 为会员档），多模态三档在云端逐字段相同，因此只公布一档、宿主不显示推理等级行。两个条目的档位分别记在设置里。
+- **自动模型**：云端目录里的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠成两个可选条目——`dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）；通道选在模型层，两个条目都公布云端真实存在的三档 Standard / Turbo / Ultra（Turbo、Ultra 为会员档，默认 L0），可在会话里逐次切换推理等级，两个条目的档位分别记在设置里。
 
 云端传输为独立实现，Cookie 管理与账号池落地在插件自有设置文件，与 dumate2api 不共享数据；参考来源见「致谢」。
 
@@ -32,8 +32,8 @@
 
 本项目是一个 DSH 连接插件：把 DuMate 云端模型接入 DSH 的模型选择器；账号页维护云端账号池，模型卡片展示云端目录中的模型与本地上下文预算。
 
-- **已实现**：云端账号池（浏览器登录、Cookie 落盘 0600、按账号换票、手动/自动调度）、按账号积分余额/流水与逐账号 opt-in 的签到与抽奖、云端模型目录与按通道档位的自动模型、provider 的思考/输出分离与工具调用、七条回环路由与写头护栏；`src/` 20 个源文件、`tests/` 18 个文件（216 个用例）、`tsdown` 构建与 `npm pack` 清单、4 个只读探针。
-- **实测记录**：`1.0.0` 已在真实 DSH 宿主安装并实测通过——真实宿主装配、浏览器登录弹窗、真实换票与真实会话均按「插件使用说明」跑通；上文已实现项另有 typecheck、216 个离线单测、`tsdown` 构建与 `npm pack` 清单覆盖。
+- **已实现**：云端账号池（浏览器登录、Cookie 落盘 0600、按账号换票、手动/自动调度）、按账号积分余额/流水与逐账号 opt-in 的签到与抽奖、云端模型目录与按通道档位的自动模型、provider 的思考/输出分离与工具调用、七条回环路由与写头护栏；`src/` 20 个源文件、`tests/` 20 个文件（238 个用例）、`tsdown` 构建与 `npm pack` 清单、4 个只读探针。
+- **实测记录**：`1.0.0` 已在真实 DSH 宿主安装并实测通过——真实宿主装配、浏览器登录弹窗、真实换票与真实会话均按「插件使用说明」跑通；上文已实现项另有 typecheck、238 个离线单测、`tsdown` 构建与 `npm pack` 清单覆盖。
 - **规划中／未实现**：自动续跑、DSML、CLI。未实现能力不宣称已验证。
 - 版本沿革、兼容性矩阵、验证范围、实现概览、工作原理、脱敏实测与目录结构见 [`docs/README.md`](docs/README.md)。
 
@@ -48,7 +48,7 @@
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | 依赖、类型检查、构建与测试配置 |
 | `cordis.patch.yml` | 宿主 bundle 的最小 insert 装配 |
 | `src/` | 插件实现：宿主入口、provider、账号池换票、浏览器登录、目录、上下文预算、设置存储、client 装配、模型卡片、文案、积分查询与签到抽奖 |
-| `tests/` | 216 个用例（18 个文件），覆盖范围见 [`docs/README.md`](docs/README.md) §3 |
+| `tests/` | 238 个用例（20 个文件），覆盖范围见 [`docs/README.md`](docs/README.md) §3 |
 | `scripts/probe-*.mjs` | 4 个只读探针（不打印 token、不刷新凭据、不写入） |
 | `.gitignore` | 忽略 `node_modules`、`lib/`、凭据与日志 |
 
@@ -118,7 +118,7 @@
 ### 3. 日常使用
 
 - **对话**：在模型选择器中选择 DuMate 模型；思考内容与正文分离呈现，工具调用按标准 SDK 结构往返。
-- **自动模型**：`dm-auto-model/text` 与 `dm-auto-model/mm` 由云端目录合成，档位按通道公布。
+- **自动模型**：`dm-auto-model/text` 与 `dm-auto-model/mm` 由云端目录合成，两个通道都公布 `L0` / `L1` / `L2` 三档。
 - **积分与签到**：账号页查看逐账号积分余额与近 30 日流水；按账号 opt-in 每日自动签到（`autoCheckIn`）与每日自动抽奖（`autoDraw`），默认关闭，按北京时间每天一次。
 - **刷新**：账号页可手动刷新账号状态；「从 DuMate 刷新」按需重取云端模型目录。
 - **诊断**：诊断 tab 显示只读云端连接状态，不打印 token。

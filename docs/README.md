@@ -28,11 +28,12 @@
 | `0.3.1` | 按账号积分余额与近 30 日流水查询、逐账号 opt-in 自动签到、免费抽奖防重复 | 未复测 |
 | `0.3.2` | 仅补 `package.json` 的 `repository` 字段（供市场 probe-npm 校验仓库归属），无功能变更 | 无功能可测 |
 | `0.3.3` | 积分余额与即将过期积分落盘缓存（`src/points-cache.ts`）、流水分「积分账单／消耗」tab 与检索分页、签到改用 console 域并携带 CSRF token | 未复测 |
-| `0.3.4` | 云端目录剔除非对话条目并对 `dm-auto-model/*` 例外放行；六条真实模型折叠为 `dm-auto-model/text` / `dm-auto-model/mm` 两条合成条目；推理等级按通道只公布真实档位；多模态条目声明 `image` 输入 | 未复测 |
+| `0.3.4` | 云端目录剔除非对话条目并对 `dm-auto-model/*` 例外放行；六条真实模型折叠为 `dm-auto-model/text` / `dm-auto-model/mm` 两条合成条目；推理等级按通道公布该通道的真实档位（多模态在 `0.3.4`–`1.0.1` 间只公布单档，`1.0.2` 起改为三档）；多模态条目声明 `image` 输入 | 未复测 |
 | `0.3.5` | 逐账号 opt-in 的每日自动抽奖（`autoDraw`，独立 `startDailyDraw` 调度）；签到与抽奖彻底解耦为独立流程、持久化目录、路由与按钮 | 未复测 |
 | `0.3.6` | 模型目录只来自云端网关（删除 `src/desktop-catalog.ts`）；换票区分 `session-expired` / `unavailable` 并提供一键重登；积分余额与到期额取整、打开设置页主动重查；「刷新目录」改为「从 DuMate 刷新」 | 未复测 |
 | `1.0.0` | 适配 DSH 0.3.0：peer 收窄至 `>=0.3.0-rc.1 <0.4.0-0`、React 19、移除 DSH 0.3.0 已废弃的 `@deepseek-ai/dsh-client-ui-settings-plugins` 注入 | 已实测通过 |
 | `1.0.1` | 输入框模型选择器前新增 DuMate+ 积分徽标：选中 `dumate` 模型时显示当前账号可用积分，点开小窗列出账号池与各账号余额，小窗右上角齿轮打开本插件设置弹窗 | 未复测 |
+| `1.0.2` | 多模态自动模型启用 `L0`–`L2` 三档：`dm-auto-model/mm` 与文本通道同口径公布 Standard / Turbo / Ultra（后两档会员，默认 `L0`），宿主渲染推理等级行并可逐会话切档；删除不再使用的 `autoFixedLevel` 文案键（中英各 116 键） | 未复测 |
 
 逐版本变更的完整说明（含涉及的字段与文件）见 [`RELEASING.md`](../RELEASING.md) §2；发布记录见 `CHANGELOG.md`。
 
@@ -41,16 +42,16 @@
 **当前实现清单**
 
 - **云端账号池**：浏览器登录（`playwright-core` 复用系统浏览器，Edge / Chrome / `DUMATE_BROWSER_PATH`）、Cookie 落盘 mode 0600 与 BDUSS 尾 6 位去重（≤50 条）、按账号换票（提前 5 分钟刷新、并发去重、401 清缓存、双域容灾）、手动选号 / 自动轮询。
-- **云端模型目录**：唯一来源 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（本机实测 58 条）；按 id 过滤 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外）；`dm-auto-model/{text|mm}.{L0|L1|L2}` 六条折叠为文本 / 多模态两条通道条目，档位按通道公布。
+- **云端模型目录**：唯一来源 `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（本机实测 58 条）；按 id 过滤 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外）；`dm-auto-model/{text|mm}.{L0|L1|L2}` 六条折叠为文本 / 多模态两条通道条目，两个通道都公布 `L0` / `L1` / `L2` 三档（Standard / Turbo / Ultra，后两档会员，默认 `L0`），宿主对两者都渲染推理等级行。
 - **积分与签到抽奖**：按账号查询官方余额与近 30 日流水、逐账号 opt-in 自动签到与自动抽奖（各按北京时间每日一次）、签到与抽奖独立流程 / 路由 / 按钮 / 防重复记录。
 - **Provider 协议**：`reasoning_content` / `reasoning` / `reasoning_text` → `reasoning` 块，`content` → `text` 块；`tools`、`assistant.tool_calls`、`tool.tool_call_id` 往返；分片 `delta.tool_calls` 合并为 SDK `tool-call` 块；`finish_reason` 映射 `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`，usage 在终止 finish 之前派发；缺账号 / token 失效 / 上游 HTTP 错误以标准 `finish {kind:"error"|"aborted", failure}` 上报，不伪装成助手正文。
 - **积分徽标**：`conversation.input.right` 插槽（渲染在模型选择器左侧）。当前会话选中的 provider 为 `dumate` 时显示「DuMate · N」（品牌与余额之间是 `·` 分隔符，不再是加号）；挂载即只读一次 `STATUS_ROUTE`，点开小窗先读 STATUS 再 `POST CONNECT_ROUTE` 刷新余额（同一 ticket 防竞态，挂载期不发写请求）；小窗是贴在徽标正上方 8px 的 `popover="manual"` 面板（左对齐、夹在视口内，按内容收缩、最宽 320px），只有标题、齿轮与账号行（active 排首、昵称/uid 兜底、停用与状态错误标记、即将过期），点面板外空白、点徽标自身或 Esc 关闭；右上角齿轮先关小窗再打开本插件设置弹窗（`DumateModelCard`）。徽标根自带样式表，模型服务缺失时整体隐藏。
 - **宿主路由**：七条回环路由 `CATALOG_ROUTE` / `POINTS_ROUTE` / `STATUS_ROUTE` / `SAVE_ROUTE` / `CONNECT_ROUTE` / `DRAW_ROUTE` / `LOGIN_ROUTE`（登录路由 GET 轮询 + POST 启动）；写操作要求回环 Host/Origin 与 `x-dsh-dumate-write` 专用头。
 
-**验证方式（`1.0.1`）**
+**验证方式（`1.0.2`）**
 
 - `tsc -p tsconfig.json` 在 DSH 0.3.0-rc.1 依赖下通过。
-- `vitest run` 20 个测试文件 / 238 个用例全通过（1.0.1 新增 22 个：徽标纯逻辑 7、徽标组件 14、积分换域兜底 1）（`vitest.config.ts` 固定 `env: { TZ: "Asia/Shanghai" }`）。范围：积分快照缓存读写、坏条目丢弃与旧小数条目归一、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支（含取整与开页主动重查）、签到与抽奖独立防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约、自动模型折叠与按通道档位、徽标隐藏分支零请求与挂载即取数、小窗贴徽标上方定位与点空白/Esc 关闭。
+- `vitest run` 20 个测试文件 / 238 个用例全通过（文件数在 1.0.1 增加 2 个：徽标纯逻辑 7、徽标组件 14、积分换域兜底 1，共 22 个新用例；1.0.2 未新增文件与用例，只改断言：mm 三档公布、默认 `L0`、`L2` 请求 `dm-auto-model/mm.L2`）（`vitest.config.ts` 固定 `env: { TZ: "Asia/Shanghai" }`）。范围：积分快照缓存读写、坏条目丢弃与旧小数条目归一、账号池增删改与调度、Cookie 校验去重、设置文件闭合白名单与 0600、浏览器登录流程、provider 云端协议（思考/输出分离、tools 往返、分片 tool_calls、usage/finish/abort、错误载荷透传）、七条宿主路由与护栏、积分余额/流水/签到/抽奖各分支（含取整与开页主动重查）、签到与抽奖独立防重复与每日调度、登录竞态不污染 token 缓存、缓存目录首刻可见、客户端运行时 inject、探针静态契约、自动模型折叠与按通道档位、徽标隐藏分支零请求与挂载即取数、小窗贴徽标上方定位与点空白/Esc 关闭。
 - `tsdown` 产出 `lib/index.js`、`lib/index.d.ts`、`lib/client.js`；`npm pack --dry-run --json` 核对随包清单。
 - 4 个只读探针的契约由 `tests/probes.test.ts` 静态复核：只发 GET、不打印 token、不刷新凭据、不写盘、输出脱敏。
 
@@ -70,7 +71,7 @@
 - **凭据与隐私**：Cookie 只存在于账号池设置文件（mode 0600）与进程内存之间，任何公开响应都不回显；状态页只投影 `uid` / `nickname` / 状态 / 活跃标记。token 全程内存、不落盘。
 - **保存与连接**：设置文件采用闭合白名单（`enabledModelIds` / `contextBudgets` / `autoLevels` / `accountRefreshSeconds` / `accounts` / `scheduleMode` / `activeAccountId`），`SAVE_ROUTE` 与 `CONNECT_ROUTE` 均用局部合并写入；账号增删、启停、选号、调度都走 `CONNECT_ROUTE`，写操作要求回环 Host/Origin 与 `x-dsh-dumate-write` 专用头。宿主入口 `settingsNs` 固定为独立的 `CORDIS_ROW_ID = dsh-connect-dumate`。
 - **设置页 tab 化**：卡片按「账号 / 模型 / 能力 / 诊断」四个 `role=tab` 面板组织。账号 tab = 账号池列表 +「添加账号」+ Cookie 回退输入 + 调度配置；模型 tab = 云端目录中的模型与本地上下文预算；能力 tab = 账号刷新频率；诊断 tab 只读展示云端连接、基址、模型数、模型来源与检测状态。
-- **模型管理卡片**：模型目录来自云端网关，自动模型的两个通道条目排在列表最前；`src/context-budget.ts` 规则不变——最大上下文 ≤ 200K 时固定使用最大值；> 200K 时默认 200K、可切到模型最大值；上限未知则不显示预算控件。自动档位面板按通道分行，单档通道只提示「该通道只有一个档位」，不画无效档位按钮。
+- **模型管理卡片**：模型目录来自云端网关，自动模型的两个通道条目排在列表最前；`src/context-budget.ts` 规则不变——最大上下文 ≤ 200K 时固定使用最大值；> 200K 时默认 200K、可切到模型最大值；上限未知则不显示预算控件。自动档位面板按通道分行，两通道都画 Standard / Turbo / Ultra 三档按钮（后两档标会员，默认 L0）。
 - **溯源随包**：`LICENSE`、`THIRD_PARTY_NOTICES.md`、`README.md`、`README.en.md`、`RELEASING.md`、`docs/README.md`、`docs/README.en.md`、`docs/DESIGN.md` 均在 `package.json` 的 `files` 白名单中；`npm pack --dry-run --json` 实测条目随包。
 
 ## 5. 工作原理
@@ -123,7 +124,7 @@
 │   ├── model-card.tsx      model-entry.tsx    model-style.ts
 │   ├── credentials.ts      native-modality.ts points-api.ts
 │   ├── points-cache.ts     points-service.ts
-├── tests/                  18 个 *.test.ts（216 个用例）
+├── tests/                  20 个 *.test.ts（238 个用例）
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
 ├── lib/                    构建产物（被 .gitignore 忽略，被 files 收录）

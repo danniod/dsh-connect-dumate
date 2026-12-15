@@ -1,6 +1,6 @@
 # 设计事实与边界（DESIGN）
 
-> 状态：`1.0.0` 适配 DSH 0.3.0（`engines.dsh ^0.3.0-rc.1`、peer `>=0.3.0-rc.1 <0.4.0-0`、React 19，并移除 DSH 0.3.0 已废弃的 `@deepseek-ai/dsh-client-ui-settings-plugins` 注入）；`0.3.5` 云端账号池单模式 + 积分/签到/抽奖（含积分落盘缓存与流水分 tab 检索）+ 自动模型两通道条目与按通道档位；`0.1.0`–`0.2.5` 的本机桌面端自动同步 / Web 直连 / 独立网关模式均已被 `0.3.0` 删除，仅保留其历史记录与本文件的既有实测证据；积分/签到/抽奖在 `0.3.1` 重新实现（按账号查询余额与流水、opt-in 自动签到、免费抽奖防重复）；`0.3.5` 增加与签到独立的 opt-in 每日自动抽奖调度；`0.3.6` 把积分余额与即将过期余额四舍五入到整数（落盘快照同口径），并在每次打开设置页时主动向宿主重查最新数据；同时把「刷新目录」改为「从 DuMate 刷新」，点击后由宿主重取云端实时模型目录；模型目录只来自云端网关，删除本机桌面 profile 检测（`src/desktop-catalog.ts`）；换票区分「登录态失效」与「暂时不可用」，失效时账号行提示重新登录并提供一键重登。签到与抽奖已彻底解耦：两条独立流程、两个独立持久化目录、两条独立路由与独立按钮；自动签到与自动抽奖是两条独立调度、互不调用，均逐账号 opt-in。真实宿主实测已在 `1.0.0` 通过（安装与使用流程见根 README「插件使用说明」），如实记录；`1.0.0` 的 DSH 0.3.0 兼容由 0.3.0-rc.1 依赖下的 typecheck、216 个离线单测、tsdown 构建与 `npm pack` 清单覆盖。
+> 状态：`1.0.0` 适配 DSH 0.3.0（`engines.dsh ^0.3.0-rc.1`、peer `>=0.3.0-rc.1 <0.4.0-0`、React 19，并移除 DSH 0.3.0 已废弃的 `@deepseek-ai/dsh-client-ui-settings-plugins` 注入）；`0.3.5` 云端账号池单模式 + 积分/签到/抽奖（含积分落盘缓存与流水分 tab 检索）+ 自动模型两通道条目与按通道档位；`0.1.0`–`0.2.5` 的本机桌面端自动同步 / Web 直连 / 独立网关模式均已被 `0.3.0` 删除，仅保留其历史记录与本文件的既有实测证据；积分/签到/抽奖在 `0.3.1` 重新实现（按账号查询余额与流水、opt-in 自动签到、免费抽奖防重复）；`0.3.5` 增加与签到独立的 opt-in 每日自动抽奖调度；`0.3.6` 把积分余额与即将过期余额四舍五入到整数（落盘快照同口径），并在每次打开设置页时主动向宿主重查最新数据；同时把「刷新目录」改为「从 DuMate 刷新」，点击后由宿主重取云端实时模型目录；模型目录只来自云端网关，删除本机桌面 profile 检测（`src/desktop-catalog.ts`）；换票区分「登录态失效」与「暂时不可用」，失效时账号行提示重新登录并提供一键重登。签到与抽奖已彻底解耦：两条独立流程、两个独立持久化目录、两条独立路由与独立按钮；自动签到与自动抽奖是两条独立调度、互不调用，均逐账号 opt-in。真实宿主实测已在 `1.0.0` 通过（安装与使用流程见根 README「插件使用说明」），如实记录；`1.0.0` 的 DSH 0.3.0 兼容由 0.3.0-rc.1 依赖下的 typecheck、`1.0.2` 的 238 个离线单测、tsdown 构建与 `npm pack` 清单覆盖。`1.0.2` 把多模态通道的档位从「只公布 L0」放开为与文本一致的三档（`autoLevelsOf("mm")` 返回 `L0`/`L1`/`L2`，`resolveModel` 不再对单档短路抑制 `efforts`，默认仍为 `L0`），因此宿主在模型选择器与设置卡片对 `dm-auto-model/mm` 也渲染推理等级行。
 
 ## 1. 目标
 
@@ -14,7 +14,7 @@
 - 用户信息：`GET {host}/api/dumate/user/info` 返回 `{uid,nickname}`（映射 `uid||userId`、`nickname||displayName||name`）。
 - 调度：`scheduleMode = "manual" | "auto"`；手动固定 `activeAccountId`（缺省首个可用），自动从活跃账号起轮询。
 - 目录：**唯一来源是云端网关** `GET https://dumate-svc.baidu.com/gateway/apis/v1/models`（本机实测 58 条，含 `limit.input/output`、`modalities.input`、`thinking.mode`），用账号池换到的模型 token 鉴权；插件不检测本机 DuMate 桌面应用、不读其 `opencode.json`（`src/desktop-catalog.ts` 已删除）。启动、宿主发现与设置页「从 DuMate 刷新」（POST `CATALOG_ROUTE`）都走同一条拉取路径，来源记为 `cloud`。只保留文本输出模型，并按 id 剔除 `embedding` / `rerank` / `ocr` / `routing` / `image` 等非对话条目（`dm-auto-model/*` 例外，折叠合成条目需要它）；取不到时保留上一次目录并回退 `model-text`。
-- 自动模型：云端目录中的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠为两条合成条目 `dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）。通道在模型层选择，`resolveModel` 只公布该通道真实存在的档位——文本 `L0` / `L1` / `L2`（显示名 Standard / Turbo / Ultra，后两档标注会员），多模态三档在云端目录里逐字段相同，故 `autoLevelsOf("mm")` 只返回 `["L0"]`，条目 `reasoning: false` 且不公布 efforts，宿主因此不渲染推理等级行。档位选择经 `AutoModelChoice` 落在设置字段 `autoLevels`（两通道各记一份，`{text,mm}`），`stream()` 把 `dm-auto-model/{track}` 解析为上游真实 id `dm-auto-model/{track}.{level}`：优先取本轮 `reasoningEffort`（裸档位 id），否则取设置里的该通道档位。UI 侧表 `catalogWithAuto`、`autoGroup: AutoModelTrack | null`（旧 boolean 无法携带通道信息，故改为 track）。
+- 自动模型：云端目录中的 `dm-auto-model/{text|mm}.{L0|L1|L2}` 六条真实模型折叠为两条合成条目 `dm-auto-model/text`（自动 · 文本）与 `dm-auto-model/mm`（自动 · 多模态）。通道在模型层选择，两个通道都公布云端真实存在的 `L0` / `L1` / `L2` 三档（显示名 Standard / Turbo / Ultra，后两档标注会员，默认 L0）——虽然多模态三档在目录字段上相同，用户已确认要能逐会话选档，故 `autoLevelsOf("mm")` 也返回三档，`resolveModel` 对两个通道都公布 efforts，宿主渲染推理等级行。档位选择经 `AutoModelChoice` 落在设置字段 `autoLevels`（两通道各记一份，`{text,mm}`），`stream()` 把 `dm-auto-model/{track}` 解析为上游真实 id `dm-auto-model/{track}.{level}`：优先取本轮 `reasoningEffort`（裸档位 id），否则取设置里的该通道档位。UI 侧表 `catalogWithAuto`、`autoGroup: AutoModelTrack | null`（旧 boolean 无法携带通道信息，故改为 track）。
 
 ## 3. 连接内核
 
@@ -80,7 +80,7 @@
 | `src/points-service.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 签到与抽奖两条独立流程：`createCheckInFlow` 只做签到（wx 占位防并发、每日一次），`createDrawFlow` 只管抽奖（按 sha256(account.id) 分目录保存逐账号结果、`wx` 占位防并发与重复、过期记录清理）；两者目录互不读写；30 分钟 tick 的每日自动签到逐账号 opt-in 且不触发抽奖 | 已落地 |
 | `src/points-cache.ts` | 无第三方参考实现 | 无（原子写与 mode 0600 沿用 `src/settings-store.ts`） | 积分余额/最近到期积分的派生缓存落盘为设置文件旁的 `.points.json`：逐条校验、坏条目丢弃、写入 0600 且不留临时文件，读取时把旧版本的小数条目归一到整数；避免按账号刷新频率反复重写含 Cookie 的设置文件 | 已落地 |
 | `src/model-card.tsx` | `dingminhua/dsh-connect-workbuddy`、`dingminhua/dsh-connect-trae`（MIT, LaoDing） | 卡片刷新/勾选/显式保存与表格布局；tab 分区；404/503 退避重试 | 账号 tab = 账号池列表 + 添加账号（走登录流程）+ Cookie 回退 + 调度 radio + 活跃账号下拉；模型/能力/诊断 tab；删除本机/网关/Web 连接表单与 rewards 面板；积分余额与即将过期余额按 `roundPoints` 取整展示，`openRevision` 变化即向 `CONNECT_ROUTE` 发 `refreshPoints` 重查 | 已落地 |
-| `src/locale.ts` | 无第三方参考实现 | 无 | 117 个中英文案键（0.3.1 为 83 键，0.3.3 新增 14 键：积分快照缓存、到期汇总、流水分 tab 与检索分页；0.3.4 新增 6 键 `autoModelTitle / autoHint / autoTrackText / autoTrackMm / autoFixedLevel / autoVip` 及签到抽奖相关键，0.3.5 新增 1 键 `autoDraw`，0.3.6 新增 `refreshCatalogFailed / refreshCatalogNoAccount / refreshCatalogSessionExpired / sessionExpired / relogin / reloginRunning / diagSourceCloud / diagSourceFallback / diagSourceUpdated`），与 `CardCopy` 一一对应 | 已落地 |
+| `src/locale.ts` | 无第三方参考实现 | 无 | 116 个中英文案键（0.3.1 为 83 键，0.3.3 新增 14 键：积分快照缓存、到期汇总、流水分 tab 与检索分页；0.3.4 新增 5 键 `autoModelTitle / autoHint / autoTrackText / autoTrackMm / autoVip` 及签到抽奖相关键，0.3.5 新增 1 键 `autoDraw`，0.3.6 新增 `refreshCatalogFailed / refreshCatalogNoAccount / refreshCatalogSessionExpired / sessionExpired / relogin / reloginRunning / diagSourceCloud / diagSourceFallback / diagSourceUpdated`；1.1.0 删除不再使用的 `autoFixedLevel`），与 `CardCopy` 一一对应 | 已落地 |
 | `src/catalog.ts` | `dsh-dumate-connect`（MIT, Corrine Hu）；`dumate2api`（MIT）；`corrinehu/dsh-workbuddy-connect`（MIT, Corrine Hu） | 上游模型目录字段 | 保留 `parseUpstreamConfig / toDiscoveredModels / summariseCatalog / autoGroupModels`；目录解析只剩 `parseCloudModels`（云端网关 `GET {gateway}/models` 的 `{object,data:[…]}` 形态）；`parsePersonalQuotaModels / parseLocalProviderConfig / parseLiveProvider` 随本机桌面检测一并删除 | 已落地 |
 | `src/context-budget.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing） | `Math.min` 夹取与逐模型预算字典 | 档位收敛为「≤200K 固定最大值 / >200K 默认 200K 且只能切到模型最大值」，未知返回 null，宽松/严格两档校验 | 已落地 |
 | `src/card-state.ts` | `dingminhua/dsh-connect-workbuddy`（MIT, LaoDing） | 404/503 解释为「宿主尚无此路由」并指数退避 | 「刷新只重建草稿、saved 永不被刷新改写」的纯状态机 + `classifyRouteReadiness / nextRetryDelay` | 已落地 |
@@ -102,7 +102,7 @@
 1. **未核实链接**：`dsh-dumate-connect` 与 `corrinehu/dsh-workbuddy-connect` 仓库实测 404，任何文档不得给出猜测 URL。
 2. **截断的实证**：本机回环端点第 4 项结论缺失，标「待补充实证」，不靠推断补齐。
 3. **Cookie 明文落盘**：与 dumate2api 同口径（mode 0600），风险由设置文件权限与宿主 API 回显闸门承担；任何日志/文档/探针输出不得出现原始 Cookie、`uin`、昵称或 token。
-4. **真实宿主实测**：`1.0.0` 已在真实 DSH 宿主安装并实测通过——真实宿主装配、浏览器登录弹窗、真实换票与真实会话均跑通，流程见根 README「插件使用说明」；typecheck、单测（1.0.0 为 216，1.0.1 为 238）、构建与 pack 清单是离线覆盖层。插件自身只写本机设置文件，不写宿主 / profile 目录。
+4. **真实宿主实测**：`1.0.0` 已在真实 DSH 宿主安装并实测通过——真实宿主装配、浏览器登录弹窗、真实换票与真实会话均跑通，流程见根 README「插件使用说明」；typecheck、单测（1.0.0 为 216，1.0.1 与 1.0.2 为 238）、构建与 pack 清单是离线覆盖层。插件自身只写本机设置文件，不写宿主 / profile 目录。
 5. **未实现不写成现状**：自动续跑、DSML、CLI 一律标「规划中／未实现」；云端账号池、浏览器登录、思考/输出分离与工具调用已实现并经真实宿主实测；多模型目录与按通道档位的自动模型已实现并由离线单测 + 构建覆盖；`dm-auto-model/mm` 的图片输入声明来自云端目录的 `modalities` 字段，随 `1.0.0` 装入选型可用，未单独构造多模态会话验证。
 6. **Apache-2.0 边界**：本项目不复制、不修改 `dsh-codex-connect` 源码；若将来引入，先更新 `THIRD_PARTY_NOTICES.md` §3。
 7. **playwright-core**：内置登录复用系统浏览器；无显示环境返回 `no-display` 。`playwright-core` 为 npm 依赖，其许可证随 npm 包携带。
@@ -119,4 +119,3 @@
 - **齿轮**：第三方插件没有「打开 DSH 设置」的官方客户端 API（`openSettings` 只作为 `settings.launcher` 的 props 下发，`ctx.shortcuts` 不暴露 `invoke`），因此齿轮先关账号池小窗，再打开本插件自己的设置弹窗（复用 `DumateModelCard`，`openRevision` 递增触发一次积分重查）。这是 1.0.1 的定版决策：宿主若将来把 `openSettings` 下发到输入框插槽或暴露可调用的命令注册表，再把齿轮换成跳转 DSH 设置页即可（脚本侧模拟点击不做，脆弱且随宿主改版失效）。
 
 > 实测范围：离线覆盖（typecheck + 238 单测 + 构建）之外，另在复刻页（真实 `.dm-chip-*` CSS + 宿主 token，Chromium）量得面板与徽标的间距 8px、水平左对齐且未越出视口，并验证了点面板内不收、点空白收、点徽标开关一次、Esc 收；尚未在真实 DSH 宿主里目视核对徽标位置与小窗排版。
-

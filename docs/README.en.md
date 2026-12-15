@@ -32,6 +32,8 @@ Host-side peers come from DSH; `@deepseek-ai/dsh-host-webserver` is an optional 
 | `0.3.5` | Per-account opt-in daily automatic draw (`autoDraw`, its own `startDailyDraw` scheduler); check-in and draw fully decoupled into separate flows, persistence directories, routes and buttons | Not re-tested |
 | `0.3.6` | Catalogue sourced only from the cloud gateway (`src/desktop-catalog.ts` deleted); token exchange distinguishes `session-expired` / `unavailable` and offers re-login; points rounded to whole points and re-queried when the settings page opens; **Refresh catalog** renamed to **Refresh from DuMate** | Not re-tested |
 | `1.0.0` | Adapted to DSH 0.3.0: peers narrowed to `>=0.3.0-rc.1 <0.4.0-0`, React 19, the `@deepseek-ai/dsh-client-ui-settings-plugins` injection removed in DSH 0.3.0 is dropped | Verified on a real host |
+| `1.0.1` | A DuMate+ points chip in front of the composer model selector: when a `dumate` model is selected it shows the active account's available points, opens a popover listing the account pool with each balance, and its gear opens this plugin's settings dialog | Not re-tested |
+| `1.0.2` | The multimodal auto model now publishes `L0`–`L2`: `dm-auto-model/mm` offers Standard / Turbo / Ultra exactly like the text channel (the latter two are membership tiers, default `L0`), the host renders the reasoning row and the tier can be switched per session; the unused `autoFixedLevel` copy key is gone (116 keys per language) | Not re-tested |
 
 The per-version details (fields and files touched) live in [`RELEASING.md`](../RELEASING.md) §2; release records live in `CHANGELOG.md`.
 
@@ -40,15 +42,15 @@ The per-version details (fields and files touched) live in [`RELEASING.md`](../R
 **What is implemented**
 
 - **Cloud account pool**: browser login (`playwright-core` reuses the system browser — Edge / Chrome / `DUMATE_BROWSER_PATH`), cookies persisted with mode 0600 and deduplicated by the last 6 characters of the BDUSS tail (≤50 entries), per-account token exchange (refresh 5 minutes early, shared inflight, cache cleared on 401, two-domain failover), manual pick / auto rotation.
-- **Cloud model catalogue**: single source `GET https://dumate-svc.baidu.com/gateway/apis/v1/models` (58 entries measured on this machine); ids such as `embedding` / `rerank` / `ocr` / `routing` / `image` are dropped (with `dm-auto-model/*` exempt); the six `dm-auto-model/{text|mm}.{L0|L1|L2}` entries fold into two channel entries that publish tiers per channel.
+- **Cloud model catalogue**: single source `GET https://dumate-svc.baidu.com/gateway/apis/v1/models` (58 entries measured on this machine); ids such as `embedding` / `rerank` / `ocr` / `routing` / `image` are dropped (with `dm-auto-model/*` exempt); the six `dm-auto-model/{text|mm}.{L0|L1|L2}` entries fold into two channel entries that both publish `L0` / `L1` / `L2` (Standard / Turbo / Ultra, the latter two membership tiers, default `L0`), so the host renders the reasoning row for either channel.
 - **Points and check-in/draw**: per-account official balance and 30-day history, per-account opt-in automatic check-in and automatic draw (each at most once per Beijing calendar day), independent flows / routes / buttons / deduplication.
 - **Provider protocol**: `reasoning_content` / `reasoning` / `reasoning_text` → `reasoning` block, `content` → `text` block; `tools`, `assistant.tool_calls` and `tool.tool_call_id` round-trip; fragmented `delta.tool_calls` merged into SDK `tool-call` blocks; `finish_reason` mapped to `stop` / `tool-calls` / `max-tokens` / `aborted` / `error`, usage emitted before the terminal finish; missing accounts / expired tokens / upstream HTTP errors surface as a standard `finish {kind:"error"|"aborted", failure}` instead of disguised assistant text.
 - **Host routes**: seven loopback routes `CATALOG_ROUTE` / `POINTS_ROUTE` / `STATUS_ROUTE` / `SAVE_ROUTE` / `CONNECT_ROUTE` / `DRAW_ROUTE` / `LOGIN_ROUTE` (the login route answers GET polling and POST start); writes require a loopback Host/Origin plus the `x-dsh-dumate-write` header.
 
-**How it is verified (`1.0.0`)**
+**How it is verified (`1.0.2`)**
 
 - `tsc -p tsconfig.json` passes under the DSH 0.3.0-rc.1 dependencies.
-- `vitest run` passes 18 test files / 216 cases (`vitest.config.ts` pins `env: { TZ: "Asia/Shanghai" }`). Coverage: points snapshot cache reads/writes, corrupt-entry dropping and legacy fractional-entry normalisation, account-pool CRUD and scheduling, cookie validation/deduplication, settings whitelist and 0600, browser login flow, cloud provider protocol (reasoning/output separation, tools round-trip, fragmented tool_calls, usage/finish/abort, upstream error passthrough), seven host routes and guards, points balance/history/check-in/draw branches (including rounding and the on-open re-query), independent check-in/draw deduplication and daily scheduling, login race not polluting the token cache, cached catalogue visible at boot, client runtime inject, static probe contracts, auto-model folding and per-channel tiers.
+- `vitest run` passes 20 test files / 238 cases (`vitest.config.ts` pins `env: { TZ: "Asia/Shanghai" }`). Coverage: points snapshot cache reads/writes, corrupt-entry dropping and legacy fractional-entry normalisation, account-pool CRUD and scheduling, cookie validation/deduplication, settings whitelist and 0600, browser login flow, cloud provider protocol (reasoning/output separation, tools round-trip, fragmented tool_calls, usage/finish/abort, upstream error passthrough), seven host routes and guards, points balance/history/check-in/draw branches (including rounding and the on-open re-query), independent check-in/draw deduplication and daily scheduling, login race not polluting the token cache, cached catalogue visible at boot, client runtime inject, static probe contracts, auto-model folding and the three tiers on both channels (`1.0.2` switched the multimodal channel from a single published tier to `L0`/`L1`/`L2`, with the default still `L0`).
 - `tsdown` produces `lib/index.js`, `lib/index.d.ts`, `lib/client.js`; `npm pack --dry-run --json` checks the shipped manifest.
 - The contract of the 4 read-only probes is checked statically by `tests/probes.test.ts`: GET only, never prints tokens, never refreshes credentials, never writes files, all output redacted.
 
@@ -121,7 +123,7 @@ The full desensitised record and how each item was obtained live in [`DESIGN.md`
 │   ├── model-card.tsx      model-entry.tsx    model-style.ts
 │   ├── credentials.ts      native-modality.ts points-api.ts
 │   ├── points-cache.ts     points-service.ts
-├── tests/                  18 *.test.ts files (216 cases)
+├── tests/                  20 *.test.ts files (238 cases)
 ├── scripts/                probe-models.mjs / probe-credits.mjs
 │                           probe-account.mjs / probe-local-endpoint.mjs
 ├── lib/                    build output (git-ignored, shipped by files)

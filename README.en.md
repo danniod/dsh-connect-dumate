@@ -12,7 +12,7 @@ The plugin keeps DuMate login credentials (cookies) in an account pool, exchange
 - **Points**: balances and ledgers retry across the same host order, `dumate.baidu.com` then `console.bce.baidu.com`; the legacy `www.dumate.cn` domain answers some points endpoints with an empty body and is no longer used.
 - **Scheduling**: configure **Manual pick / Auto rotate** on the settings page. Manual mode fixes the active account; auto mode rotates starting from the active account.
 - **Model catalogue**: sourced only from the cloud gateway `GET https://dumate-svc.baidu.com/gateway/apis/v1/models` (authenticated with a token exchanged from the account pool; 58 entries measured on this machine). The plugin no longer inspects the local DuMate desktop app or reads its `opencode.json`. The host fetches it at startup and on every model re-discovery; the **Refresh from DuMate** button on the Models tab (POST `CATALOG_ROUTE` with the `x-dsh-dumate-write` header) forces a re-fetch. Parsing drops non-chat ids such as `embedding` / `rerank` / `ocr` / `routing` / `image` (`dm-auto-model/*` is exempt because the folded entries are built from it) and keeps text-output models only. On failure the previous catalogue is kept, `model-text` is used as the fallback, and the card names the reason (no usable account / session expired / upstream unavailable). Listing does not guarantee cloud access.
-- **Auto models**: the six real cloud `dm-auto-model/{text|mm}.{L0|L1|L2}` entries fold into two selectable entries — `dm-auto-model/text` (auto · text) and `dm-auto-model/mm` (auto · multimodal). The channel is chosen at the model level, and the reasoning row only offers tiers that channel actually has: text publishes Standard / Turbo / Ultra (Turbo and Ultra are membership tiers), while the three multimodal tiers are identical in the cloud catalog, so only one is published and the host hides the reasoning row. Each entry stores its own tier.
+- **Auto models**: the six real cloud `dm-auto-model/{text|mm}.{L0|L1|L2}` entries fold into two selectable entries — `dm-auto-model/text` (auto · text) and `dm-auto-model/mm` (auto · multimodal). The channel is chosen at the model level; both entries publish the real three tiers Standard / Turbo / Ultra (Turbo and Ultra are membership tiers, default L0), selectable per session, and each entry stores its own tier.
 
 Cloud transport is independently implemented; cookie management and the account pool live in the plugin's own settings file and share no data with dumate2api. Sources are credited under **Acknowledgements**.
 
@@ -32,8 +32,8 @@ Check-in and drawing are now fully decoupled: each account has separate **Check 
 
 A DSH connector plugin that exposes DuMate cloud models to the DSH model picker, with an account-pool page and a per-model local context budget.
 
-- **IMPLEMENTED**: cloud account pool (browser login, cookie persistence with mode 0600, per-account token exchange, manual/auto scheduling), per-account points balance/history with opt-in check-in and draw, cloud model catalogue with per-channel auto models, provider reasoning/output separation and tool calls, seven loopback routes with write-header guards; 20 files under `src/`, 18 test files (216 cases), a `tsdown` build, a verified `npm pack --dry-run` manifest, and 4 read-only probes.
-- **MEASURED ON A REAL HOST**: `1.0.0` was installed on a real DSH host and exercised end to end: real-host assembly, the browser login popup, real token exchange and real sessions all pass following **Plugin usage** below; the implemented items are additionally covered by typecheck, 216 offline unit tests, the `tsdown` build and the `npm pack` manifest.
+- **IMPLEMENTED**: cloud account pool (browser login, cookie persistence with mode 0600, per-account token exchange, manual/auto scheduling), per-account points balance/history with opt-in check-in and draw, cloud model catalogue with per-channel auto models, provider reasoning/output separation and tool calls, seven loopback routes with write-header guards; 20 files under `src/`, 20 test files (238 cases), a `tsdown` build, a verified `npm pack --dry-run` manifest, and 4 read-only probes.
+- **MEASURED ON A REAL HOST**: `1.0.0` was installed on a real DSH host and exercised end to end: real-host assembly, the browser login popup, real token exchange and real sessions all pass following **Plugin usage** below; the implemented items are additionally covered by typecheck, 238 offline unit tests, the `tsdown` build and the `npm pack` manifest.
 - **PLANNED / NOT IMPLEMENTED**: auto-continue, DSML and CLI. Unimplemented capabilities are never claimed as present.
 - Release history, the compatibility matrix, verification coverage, implementation overview, how it works, desensitised measurements and the directory layout are in [`docs/README.en.md`](docs/README.en.md).
 
@@ -48,7 +48,7 @@ A DSH connector plugin that exposes DuMate cloud models to the DSH model picker,
 | `package.json` / `tsconfig.json` / `tsdown.config.ts` / `vitest.config.ts` | Dependency, typecheck, build and test configuration |
 | `cordis.patch.yml` | Minimal host-bundle `insert` |
 | `src/` | Host entry, provider, account-pool token exchange, browser login, catalogue, context budget, settings store, client wiring, model card, copy, points queries and check-in/draw |
-| `tests/` | 216 cases across 18 files; coverage listed in [`docs/README.en.md`](docs/README.en.md) §3 |
+| `tests/` | 238 cases across 20 files; coverage listed in [`docs/README.en.md`](docs/README.en.md) §3 |
 | `scripts/probe-*.mjs` | 4 read-only probes (no token output, no credential refresh, no writes) |
 | `.gitignore` | Ignores `node_modules`, `lib/`, credentials and logs |
 
@@ -120,7 +120,7 @@ All routes install the same code; the plugin writes only its own settings file `
 ### 3. Everyday use
 
 - **Chat**: pick a DuMate model in the picker; reasoning and output are separated, and tool calls round-trip as standard SDK structures.
-- **Auto models**: `dm-auto-model/text` and `dm-auto-model/mm` are synthesised from the cloud catalogue, with tiers published per channel.
+- **Auto models**: `dm-auto-model/text` and `dm-auto-model/mm` are synthesised from the cloud catalogue; both channels publish `L0` / `L1` / `L2`.
 - **Points and check-in**: the Accounts tab shows the per-account points balance and 30-day history; per-account opt-in daily check-in (`autoCheckIn`) and daily draw (`autoDraw`) are off by default and run at most once per Beijing calendar day.
 - **Refresh**: refresh account status manually on the Accounts tab; **Refresh from DuMate** re-fetches the cloud catalogue on demand.
 - **Diagnostics**: the Diagnostics tab shows read-only cloud connection state and never prints tokens.
